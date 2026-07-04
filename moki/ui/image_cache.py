@@ -40,6 +40,7 @@ class ImageCache:
         self.images_dir.mkdir(parents=True, exist_ok=True)
         self.cache: Dict[str, pygame.Surface] = {}
         self._access_times: Dict[str, float] = {}
+        self._missing_logged: set[str] = set()
     
     def get_placeholder(self, size: int) -> pygame.Surface:
         """Get a placeholder surface for missing images."""
@@ -105,7 +106,10 @@ class ImageCache:
             variant_path = CHECKPOD_IMAGES_DIR / f'{base}{suffix}.png'
             if variant_path.exists():
                 return variant_path
-            logger.warning(f'CheckPod image not found: {base}{suffix}.png')
+            missing_key = f'{base}{suffix}.png'
+            if missing_key not in self._missing_logged:
+                self._missing_logged.add(missing_key)
+                logger.warning(f'CheckPod image not found: {missing_key}')
             return None
 
         if image_path.startswith('/local_music/images/'):

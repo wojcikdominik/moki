@@ -95,6 +95,8 @@ class CheckPodManager:
         self._pending_load_more = False
         self._has_more = False
         self._end_cursor: Optional[str] = None
+        self._cache_lock = threading.Lock()
+        self._url_sync_in_progress = False
 
         CHECKPOD_CACHE_DIR.mkdir(parents=True, exist_ok=True)
         CHECKPOD_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
@@ -142,36 +144,79 @@ class CheckPodManager:
     def is_cached(self, episode_id: str) -> bool:
         return self.cached_mp3_path(episode_id).exists()
 
-    def ensure_cached(self, episode_id: str, audio_url: Optional[str] = None) -> Optional[Path]:
-        """Download episode MP3 if missing. Returns local path or None on failure."""
-        path = self.cached_mp3_path(episode_id)
-        if path.exists():
-            return path
+    def refresh_episode_audio_url(self, episode_id: str) -> Optional[str]:
+        """Look up a fresh audio URL from ARD (paginates until found)."""
+        cursor = None
+        while True:
+            page = fetch_episodes_page(after=cursor)
+            for ep in page.episodes:
+                if ep.id == episode_id:
+                    with self._lock:
+                        self._episode_audio_urls[episode_id] = ep.audio_url
+                        if ep.image_url:
+                            self._episode_image_urls[episode_id] = ep.image_url
+                    self._persist_catalog()
+                    logger.info(f'CheckPod refreshed audio URL for episode {episode_id}')
+                    return ep.audio_url
+            if not page.has_next_page:
+                break
+            cursor = page.end_cursor
+        logger.warning(f'CheckPod audio URL refresh: episode {episode_id} not found in ARD catalog')
+        return None
 
-        url = audio_url or self.get_audio_url(episode_id)
-        if not url:
-            logger.warning(f'No audio URL for episode {episode_id}')
-            return None
-
-        self._on_toast('Lädt Folge…')
+    def _download_episode_mp3(self, episode_id: str, url: str, path: Path) -> bool:
+        """Stream one episode MP3 to disk. Returns True on success."""
+        temp_path = path.with_suffix('.mp3.tmp')
         try:
             resp = requests.get(url, timeout=(10, 25), stream=True)
             resp.raise_for_status()
-            temp_path = path.with_suffix('.mp3.tmp')
             with open(temp_path, 'wb') as f:
                 for chunk in resp.iter_content(chunk_size=65536):
                     if chunk:
                         f.write(chunk)
             os.replace(temp_path, path)
             logger.info(f'Cached CheckPod episode {episode_id} -> {path}')
-            return path
-        except (requests.RequestException, OSError) as e:
-            logger.warning(f'Failed to cache episode {episode_id}: {e}', exc_info=True)
-            temp_path = path.with_suffix('.mp3.tmp')
-            if temp_path.exists():
+            return True
+        except requests.HTTPError as e:
+            if e.response is not None and e.response.status_code == 404:
+                logger.warning(f'CheckPod episode {episode_id} audio URL expired (404)')
+                return False
+            raise
+        finally:
+            if temp_path.exists() and not path.exists():
                 temp_path.unlink(missing_ok=True)
-            self._on_toast('Download fehlgeschlagen')
-            return None
+
+    def ensure_cached(self, episode_id: str, audio_url: Optional[str] = None) -> Optional[Path]:
+        """Download episode MP3 if missing. Returns local path or None on failure."""
+        path = self.cached_mp3_path(episode_id)
+        if path.exists():
+            return path
+
+        with self._cache_lock:
+            if path.exists():
+                return path
+
+            url = audio_url or self.get_audio_url(episode_id)
+            if not url:
+                logger.warning(f'No audio URL for episode {episode_id}')
+                return None
+
+            self._on_toast('Lädt Folge…')
+            try:
+                if self._download_episode_mp3(episode_id, url, path):
+                    return path
+
+                fresh_url = self.refresh_episode_audio_url(episode_id)
+                if fresh_url and fresh_url != url:
+                    if self._download_episode_mp3(episode_id, fresh_url, path):
+                        return path
+
+                self._on_toast('Download fehlgeschlagen')
+                return None
+            except (requests.RequestException, OSError) as e:
+                logger.warning(f'Failed to cache episode {episode_id}: {e}', exc_info=True)
+                self._on_toast('Download fehlgeschlagen')
+                return None
 
     def refresh_episodes(self) -> bool:
         """Fetch latest episodes from ARD and update local catalog."""
@@ -196,6 +241,7 @@ class CheckPodManager:
             if pending_load_more:
                 logger.info('CheckPod running deferred load-more after refresh')
                 self.load_more_episodes()
+            self._sync_catalog_urls_from_ard_async()
 
     def load_more_episodes(self) -> bool:
         """Fetch and append older episodes when the user reaches the list end."""
@@ -411,39 +457,58 @@ class CheckPodManager:
             self._fetch_episode_images_async(to_fetch)
 
     def _backfill_image_urls_if_needed(self):
-        """Paginate ARD once to fill image_url for older catalog entries."""
+        """Background sync of image/audio URLs from ARD for all catalog entries."""
         with self._lock:
-            needs_backfill = any(
-                self._item_needs_cover(item) and item.id not in self._episode_image_urls
-                for item in self._items
-            )
-        if not needs_backfill:
-            return
+            if not self._items:
+                return
+        self._sync_catalog_urls_from_ard_async()
+
+    def _sync_catalog_urls_from_ard_async(self):
+        """Paginate ARD in background to refresh stored image and audio URLs."""
+        with self._lock:
+            if not self._items or self._url_sync_in_progress:
+                return
+            self._url_sync_in_progress = True
+            catalog_ids = {item.id for item in self._items}
 
         def _run():
-            logger.info('CheckPod backfilling image URLs from ARD')
-            cursor = None
-            found = 0
-            while True:
-                try:
-                    page = fetch_episodes_page(after=cursor)
-                except Exception as e:
-                    logger.warning(f'CheckPod image URL backfill failed: {e}', exc_info=True)
-                    return
+            try:
+                logger.info('CheckPod syncing catalog URLs from ARD')
+                cursor = None
+                image_updates = 0
+                audio_updates = 0
+                while True:
+                    try:
+                        page = fetch_episodes_page(after=cursor)
+                    except Exception as e:
+                        logger.warning(f'CheckPod catalog URL sync failed: {e}', exc_info=True)
+                        return
+                    with self._lock:
+                        for ep in page.episodes:
+                            if ep.id not in catalog_ids:
+                                continue
+                            if ep.image_url and self._episode_image_urls.get(ep.id) != ep.image_url:
+                                self._episode_image_urls[ep.id] = ep.image_url
+                                image_updates += 1
+                            if ep.audio_url and self._episode_audio_urls.get(ep.id) != ep.audio_url:
+                                self._episode_audio_urls[ep.id] = ep.audio_url
+                                audio_updates += 1
+                    if not page.has_next_page:
+                        break
+                    cursor = page.end_cursor
+                if image_updates or audio_updates:
+                    self._persist_catalog()
+                    self._repair_missing_covers()
+                    self._on_invalidate()
+                logger.info(
+                    f'CheckPod catalog URL sync done '
+                    f'(images={image_updates}, audio={audio_updates})'
+                )
+            finally:
                 with self._lock:
-                    for ep in page.episodes:
-                        if ep.image_url:
-                            self._episode_image_urls[ep.id] = ep.image_url
-                            found += 1
-                if not page.has_next_page:
-                    break
-                cursor = page.end_cursor
-            logger.info(f'CheckPod image URL backfill done ({found} URLs)')
-            self._persist_catalog()
-            self._repair_missing_covers()
-            self._on_invalidate()
+                    self._url_sync_in_progress = False
 
-        threading.Thread(target=_run, daemon=True, name='checkpod-image-url-backfill').start()
+        threading.Thread(target=_run, daemon=True, name='checkpod-catalog-url-sync').start()
 
     def _cached_image_path(self, episode_id: str) -> Optional[str]:
         main_path = CHECKPOD_IMAGES_DIR / f'{episode_id}.png'

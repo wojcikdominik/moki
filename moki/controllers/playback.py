@@ -11,7 +11,12 @@ from typing import Optional, Callable, List
 from ..api.librespot import LibrespotAPIProtocol
 from ..api.catalog import CatalogManager
 from ..models import CatalogItem, NowPlaying, PlayState
-from ..config import PROGRESS_SAVE_INTERVAL, PLAY_CONTEXT_WAIT_SEC
+from ..config import (
+    PROGRESS_SAVE_INTERVAL,
+    PLAY_CONTEXT_WAIT_SEC,
+    FAILED_PLAY_EXPIRE_SEC,
+    FAILED_PLAY_AUTO_RETRY_SEC,
+)
 from ..utils import run_async
 from .volume import VolumeController
 
@@ -79,6 +84,7 @@ class PlaybackController:
         # Failed play request to retry on reconnect
         self._failed_play: Optional[tuple] = None
         self._failed_play_since: float = 0.0
+        self._failed_play_auto_retry_done: bool = False
 
         # Progress tracking
         self.last_context_uri: Optional[str] = None
@@ -124,6 +130,7 @@ class PlaybackController:
         """Queue a play request (non-blocking). Only the latest request runs."""
         self.last_user_play_time = time.time()
         self.last_user_play_uri = uri
+        self._failed_play_auto_retry_done = False
         self._clear_pause_override('new_play_intent')
         # Clear stale pause-intent so loading spinner can show for new play.
         if self.play_state.pending_action == 'pause':
@@ -142,27 +149,57 @@ class PlaybackController:
 
         run_async(self._execute_play, uri, from_beginning, epoch)
 
+    def _drop_stale_failed_play(self, age: float, reason: str):
+        """Clear expired failed play and stop the loader."""
+        failed_uri = self._failed_play[0][:50] if self._failed_play else 'none'
+        self._failed_play = None
+        self._failed_play_since = 0.0
+        self._failed_play_auto_retry_done = False
+        self.play_state.stop_loading()
+        self._emit_toast('Loading failed, try again')
+        logger.warning(
+            'TOAST shown | message="Loading failed, try again" '
+            f'| reason={reason} | age={age:.1f}s | failed_uri={failed_uri}'
+        )
+
+    def expire_stale_failed_play(self) -> bool:
+        """Drop failed play after retry window expires. Returns True if cleared."""
+        if not self._failed_play:
+            return False
+        failed_age = time.time() - self._failed_play_since if self._failed_play_since else 0.0
+        if failed_age <= FAILED_PLAY_EXPIRE_SEC:
+            return False
+        logger.info(f'Expiring stale failed play by age: {failed_age:.1f}s')
+        self._drop_stale_failed_play(failed_age, 'retry_window_expired')
+        return True
+
+    def maybe_auto_retry_failed_play(self):
+        """Retry once while connected without waiting for reconnect."""
+        if not self._failed_play or self._failed_play_auto_retry_done:
+            return
+        failed_age = time.time() - self._failed_play_since if self._failed_play_since else 0.0
+        if failed_age < FAILED_PLAY_AUTO_RETRY_SEC or failed_age > FAILED_PLAY_EXPIRE_SEC:
+            return
+        self._failed_play_auto_retry_done = True
+        logger.info(f'Auto-retrying failed play after {failed_age:.1f}s')
+        self.retry_failed()
+
     def retry_failed(self):
         """Retry a previously failed play request (call on reconnect)."""
         failed = self._failed_play
         if not failed:
             return
         failed_age = time.time() - self._failed_play_since if self._failed_play_since else 0.0
-        if failed_age > 20.0:
+        if failed_age > FAILED_PLAY_EXPIRE_SEC:
             logger.info(f'Dropping stale failed retry by age: {failed_age:.1f}s')
-            self._failed_play = None
-            self._failed_play_since = 0.0
-            self._emit_toast('Loading failed, try again')
-            logger.warning(
-                'TOAST shown | message="Loading failed, try again" '
-                f'| reason=retry_window_expired | age={failed_age:.1f}s'
-            )
+            self._drop_stale_failed_play(failed_age, 'retry_window_expired')
             return
         uri, from_beginning, epoch = failed
         if not self._is_request_current(epoch, uri):
             logger.info(f'Dropping stale failed retry: {uri[:50]}')
             self._failed_play = None
             self._failed_play_since = 0.0
+            self._failed_play_auto_retry_done = False
             return
         self._failed_play = None
         self._failed_play_since = 0.0
@@ -183,6 +220,7 @@ class PlaybackController:
             self._playing_uri = None
         self._failed_play = None
         self._failed_play_since = 0.0
+        self._failed_play_auto_retry_done = False
         self.play_state.clear()
 
     def check_autoplay(self, now_playing: NowPlaying):

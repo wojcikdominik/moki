@@ -209,6 +209,8 @@ class LocalPlaybackController:
 
         if not self._wait_for_media_ready():
             logger.warning(f'mpv media not ready after load: {path.name}')
+            self._on_error('Wiedergabe fehlgeschlagen')
+            return False
 
         if seek_sec > 0:
             for attempt in range(3):

@@ -554,6 +554,40 @@ class TestRetryBackoffGuards:
         pc.retry_failed()
         assert pc._failed_play is None
 
+    def test_expire_stale_failed_play_clears_loader(self):
+        pc, _, _, _ = _make_controller()
+        toast = MagicMock()
+        pc._on_toast = toast
+        pc._failed_play = ('spotify:album:x', False, 0)
+        pc._failed_play_since = time.time() - 25
+        pc.play_state.start_loading()
+
+        assert pc.expire_stale_failed_play() is True
+
+        assert pc._failed_play is None
+        assert pc.play_state.loading_since is None
+        toast.assert_called_once_with('Loading failed, try again')
+
+    def test_expire_stale_failed_play_keeps_recent_failure(self):
+        pc, _, _, _ = _make_controller()
+        pc._failed_play = ('spotify:album:x', False, 0)
+        pc._failed_play_since = time.time() - 5
+
+        assert pc.expire_stale_failed_play() is False
+        assert pc._failed_play is not None
+
+    @patch('moki.controllers.playback.run_async')
+    def test_maybe_auto_retry_failed_play_once(self, mock_run_async):
+        pc, _, _, _ = _make_controller()
+        pc._failed_play = ('spotify:album:x', False, 0)
+        pc._failed_play_since = time.time() - 6
+
+        pc.maybe_auto_retry_failed_play()
+        pc.maybe_auto_retry_failed_play()
+
+        mock_run_async.assert_called_once()
+        assert pc._failed_play_auto_retry_done is True
+
     @patch('moki.controllers.playback.run_async')
     def test_pause_command_suppressed_by_cooldown(self, mock_run_async):
         pc, _, _, _ = _make_controller()

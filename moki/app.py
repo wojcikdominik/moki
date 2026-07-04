@@ -1448,6 +1448,10 @@ class Moki:
             path = self.checkpod_manager.ensure_cached(episode_id, audio_url)
             if not path:
                 self._checkpod_play_in_progress = False
+                if self._checkpod_play_target_uri == item.uri:
+                    self._checkpod_play_target_uri = None
+                self._checkpod_play_failed_uri = item.uri
+                self._checkpod_play_failed_at = time.time()
                 self.renderer.invalidate()
                 return
 
@@ -2433,15 +2437,11 @@ class Moki:
             or self._pending_focus_uri == focused_uri
             or requested_current_focus
         )
-        context_mismatch = bool(
-            self.now_playing.context_uri
-            and self.now_playing.context_uri != focused_uri
-        )
         stalled_switch = (
             self._user_activated_playback
             and not self._manual_pause_lock
             and not self._is_item_playing(focused_item)
-            and (waiting_for_switch_commit or (self._user_driving and context_mismatch))
+            and waiting_for_switch_commit
         )
 
         if not stalled_switch:
@@ -4678,6 +4678,13 @@ class Moki:
             idle = time.time() - self.sleep_manager.last_activity
             self.tracker.on_sleep(idle)
         
+        if self.connected:
+            self.playback.maybe_auto_retry_failed_play()
+        if self.playback.expire_stale_failed_play():
+            self._requested_focus_epoch = None
+            self._requested_focus_uri = None
+            self._requested_focus_since = 0.0
+            self._reset_pending_focus('failed_play_expired')
         self.playback.update_loading_state(
             self.now_playing, self.carousel.settled, self._pending_focus_uri is not None
         )

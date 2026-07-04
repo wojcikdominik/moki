@@ -280,6 +280,22 @@ class TestContextSwitchWatchdog:
 
         assert app._context_switch_stall_since == 0.0
 
+    def test_watchdog_does_not_arm_during_scroll_only(self):
+        """Fast scrolling with context mismatch must not trip the watchdog."""
+        focused = _item('1', 'spotify:album:a', 'A')
+        app = _make_moki([focused], NowPlaying(playing=True, context_uri='spotify:album:b'))
+        app._user_driving = True
+        app._context_switch_stall_since = time.time() - 10.0
+        app._pending_focus_uri = None
+        app._requested_focus_uri = None
+        app.playback.play_in_progress = False
+        app.playback.play_state.should_show_loading = False
+
+        app._check_context_switch_watchdog(focused)
+
+        assert app._context_switch_stall_since == 0.0
+        app.playback.stop_all.assert_not_called()
+
 
 class TestPausedSameFocusContext:
     """Paused on the focused album must not trigger focus-dwell auto-play (auto-pause / manual pause)."""

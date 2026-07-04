@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -295,6 +296,10 @@ def test_checkpod_manager_downloads_when_missing(tmp_path, monkeypatch):
     monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_CATALOG_PATH', cache_dir / 'catalog.json')
     monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_PROGRESS_PATH', cache_dir / 'progress.json')
     monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_IMAGES_DIR', cache_dir / 'images')
+    monkeypatch.setattr(
+        'moki.managers.checkpod_manager.CheckPodManager._sync_catalog_urls_from_ard_async',
+        lambda self: None,
+    )
 
     manager = CheckPodManager()
     mock_resp = MagicMock()
@@ -306,6 +311,80 @@ def test_checkpod_manager_downloads_when_missing(tmp_path, monkeypatch):
 
     assert path is not None
     assert path.read_bytes() == b'abcdef'
+
+
+def test_checkpod_ensure_cached_retries_after_404(tmp_path, monkeypatch):
+    cache_dir = tmp_path / 'checkpod'
+    catalog_path = cache_dir / 'catalog.json'
+    monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_CACHE_DIR', cache_dir)
+    monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_CATALOG_PATH', catalog_path)
+    monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_PROGRESS_PATH', cache_dir / 'progress.json')
+    monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_IMAGES_DIR', cache_dir / 'images')
+    monkeypatch.setattr(
+        'moki.managers.checkpod_manager.CheckPodManager._sync_catalog_urls_from_ard_async',
+        lambda self: None,
+    )
+
+    manager = CheckPodManager()
+    manager._episode_audio_urls['90205184'] = 'https://example.com/stale.mp3'
+
+    stale_resp = MagicMock()
+    stale_resp.raise_for_status.side_effect = requests.HTTPError(
+        response=MagicMock(status_code=404),
+    )
+    ok_resp = MagicMock()
+    ok_resp.iter_content.return_value = [b'mp3']
+    ok_resp.raise_for_status = MagicMock()
+
+    with patch.object(
+        manager,
+        'refresh_episode_audio_url',
+        return_value='https://example.com/fresh.mp3',
+    ) as mock_refresh:
+        with patch(
+            'moki.managers.checkpod_manager.requests.get',
+            side_effect=[stale_resp, ok_resp],
+        ):
+            path = manager.ensure_cached('90205184')
+
+    assert path is not None
+    assert path.read_bytes() == b'mp3'
+    mock_refresh.assert_called_once_with('90205184')
+
+
+def test_play_checkpod_item_sets_play_failed_on_cache_error(tmp_path, monkeypatch):
+    cache_dir = tmp_path / 'checkpod'
+    monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_CACHE_DIR', cache_dir)
+    monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_CATALOG_PATH', cache_dir / 'catalog.json')
+    monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_PROGRESS_PATH', cache_dir / 'progress.json')
+    monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_IMAGES_DIR', cache_dir / 'images')
+    monkeypatch.setattr(
+        'moki.managers.checkpod_manager.CheckPodManager._sync_catalog_urls_from_ard_async',
+        lambda self: None,
+    )
+
+    manager = CheckPodManager()
+    app = Moki.__new__(Moki)
+    app._checkpod_play_in_progress = False
+    app._checkpod_play_target_uri = None
+    app._checkpod_play_failed_uri = None
+    app._checkpod_play_failed_at = 0.0
+    app.checkpod_manager = manager
+    app.renderer = SimpleNamespace(invalidate=MagicMock())
+    app.local_playback = SimpleNamespace(
+        play=MagicMock(),
+        get_state=lambda: (False, False, 0, 0, None, ''),
+    )
+    item = CatalogItem(id='90205184', uri='urn:ard:episode:90205184', name='Gift', images=[])
+
+    with patch.object(manager, 'ensure_cached', return_value=None):
+        with patch('moki.app.run_async', side_effect=lambda fn: fn()):
+            with patch('moki.app.time.time', return_value=12345.0):
+                Moki._play_checkpod_item(app, item)
+
+    assert app._checkpod_play_failed_uri == item.uri
+    assert app._checkpod_play_failed_at == 12345.0
+    app.local_playback.play.assert_not_called()
 
 
 def test_local_playback_uses_wm8960_audio_device():
