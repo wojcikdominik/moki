@@ -141,6 +141,10 @@ class BluetoothManager:
 
     def resume_monitoring(self):
         """Resume BT polling (e.g. on wake). Triggers immediate poll."""
+        # Reset backoff: the speaker may have been turned back on while
+        # the device slept, so retry quickly again.
+        self._reconnect_failures = 0
+        self._reconnect_cooldown = 0
         self._pause_event.set()
         logger.info('Bluetooth: monitoring resumed')
 
@@ -867,7 +871,7 @@ class BluetoothManager:
         if not self._bt_connect(dev.mac):
             # Device not reachable — back off, don't escalate
             self._reconnect_failures += 1
-            self._reconnect_cooldown = 6  # ~30s
+            self._reconnect_cooldown = self._reconnect_backoff_cycles()
             return
 
         # Connected — check if PipeWire created a sink
@@ -891,5 +895,23 @@ class BluetoothManager:
             self._reconnect_failures = 0
         else:
             self._reconnect_failures += 1
-            # Back off: 6 poll cycles (~30s) between attempts
-            self._reconnect_cooldown = 6
+            self._reconnect_cooldown = self._reconnect_backoff_cycles()
+
+    def _reconnect_backoff_cycles(self) -> int:
+        """Poll cycles to wait before the next reconnect attempt.
+
+        First few attempts stay quick (~30s) so a speaker that was just
+        turned on connects promptly. After repeated failures the interval
+        doubles up to ~5 minutes, so an absent speaker doesn't keep the
+        CPU busy around the clock. Reset on wake and on success.
+        """
+        base_cycles = 6  # ~30s at 5s poll interval
+        max_cycles = 60  # ~5 minutes
+        exponent = max(0, self._reconnect_failures - 3)
+        cycles = min(base_cycles * (2 ** exponent), max_cycles)
+        if cycles > base_cycles:
+            logger.info(
+                f'Bluetooth: reconnect backoff {cycles * 5}s '
+                f'(failures={self._reconnect_failures})'
+            )
+        return cycles

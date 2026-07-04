@@ -32,6 +32,7 @@ from .config import (
     LIBRESPOT_RECOVERY_WIFI_SUPPRESS_SEC,
     SNAP_PAUSE_SETTLE_SEC,
     MANUAL_PLAY_SUPPRESS_SEC,
+    LOCAL_MEDIA_FINISHED_RATIO,
     POSTHOG_API_KEY, POSTHOG_HOST, ANALYTICS_DISTINCT_ID,
     ANALYTICS_INCLUDE_CONTENT, ANALYTICS_USE_MACHINE_ID,
     HOME_ICON_SIZE, HOME_ICON_SCREEN_X_FRAC, HOME_ICON_SCREEN_Y_FRAC,
@@ -497,6 +498,9 @@ class Moki:
         self._local_music_play_failed_uri: Optional[str] = None
         self._local_music_play_failed_at: float = 0.0
         self._local_music_play_target_uri: Optional[str] = None
+        # Set when an episode/track finished naturally (EOF); blocks focus
+        # autoplay from restarting it until the user interacts again.
+        self._local_media_finished_uri: Optional[str] = None
         self._last_local_music_context_uri: Optional[str] = None
         self._radio_launch_lock: bool = False
         self._radio_play_in_progress: bool = False
@@ -1332,6 +1336,17 @@ class Moki:
             self._last_local_music_context_uri = context_uri
         elif context_uri.startswith('urn:ard:episode:'):
             self._last_checkpod_context_uri = context_uri
+        if duration_ms > 0 and position_ms >= duration_ms * LOCAL_MEDIA_FINISHED_RATIO:
+            # Natural end: clear progress and latch autoplay. Saving the
+            # end position would make focus-autoplay resume at the end,
+            # hit EOF instantly, and loop forever.
+            logger.info(
+                f'Local media finished: "{name}" '
+                f'({position_ms // 1000}s/{duration_ms // 1000}s) -> progress cleared'
+            )
+            manager.clear_progress(context_uri)
+            self._local_media_finished_uri = context_uri
+            return
         manager.save_progress(context_uri, position_ms, duration_ms, name, force=True)
 
     def _save_local_media_progress_now(self, reason: str = ''):
@@ -1439,6 +1454,7 @@ class Moki:
         if not from_beginning and self._is_local_media_item_playing(item):
             return
 
+        self._local_media_finished_uri = None
         self._checkpod_play_target_uri = item.uri
 
         def _do_play():
@@ -1461,6 +1477,15 @@ class Moki:
             if progress:
                 start_ms = int(progress.get('position') or 0)
                 duration_ms = int(progress.get('duration') or 0)
+                if duration_ms > 0 and start_ms >= duration_ms * LOCAL_MEDIA_FINISHED_RATIO:
+                    # Stale near-end progress (e.g. saved by older builds):
+                    # resuming there would hit EOF instantly. Start over.
+                    logger.info(
+                        f'CheckPod stale near-end progress ignored: '
+                        f'{item.name} @ {start_ms // 1000}s/{duration_ms // 1000}s'
+                    )
+                    self.checkpod_manager.clear_progress(item.uri)
+                    start_ms = 0
 
             ok = self.local_playback.play(
                 path,
@@ -1490,6 +1515,7 @@ class Moki:
         if not from_beginning and self._is_local_media_item_playing(item):
             return
 
+        self._local_media_finished_uri = None
         self._local_music_play_target_uri = item.uri
 
         def _do_play():
@@ -1507,6 +1533,13 @@ class Moki:
                 if progress:
                     start_ms = int(progress.get('position') or 0)
                     duration_ms = int(progress.get('duration') or 0)
+                    if duration_ms > 0 and start_ms >= duration_ms * LOCAL_MEDIA_FINISHED_RATIO:
+                        logger.info(
+                            f'Local music stale near-end progress ignored: '
+                            f'{item.name} @ {start_ms // 1000}s/{duration_ms // 1000}s'
+                        )
+                        self.local_music_manager.clear_progress(item.uri)
+                        start_ms = 0
 
                 ok = self.local_playback.play(
                     path,
@@ -4222,6 +4255,15 @@ class Moki:
             self._local_music_pending_focus_since = 0.0
             return
 
+        if self._local_media_finished_uri:
+            if focused_item.uri == self._local_media_finished_uri:
+                # Track just finished naturally — don't restart it until
+                # the user swipes or taps.
+                self._local_music_pending_focus_uri = None
+                self._local_music_pending_focus_since = 0.0
+                return
+            self._local_media_finished_uri = None
+
         if self._is_local_media_item_playing(focused_item):
             self._local_music_pending_focus_uri = None
             self._local_music_pending_focus_since = 0.0
@@ -4265,6 +4307,15 @@ class Moki:
             self._checkpod_pending_focus_uri = None
             self._checkpod_pending_focus_since = 0.0
             return
+
+        if self._local_media_finished_uri:
+            if focused_item.uri == self._local_media_finished_uri:
+                # Episode just finished naturally — don't restart it until
+                # the user swipes or taps.
+                self._checkpod_pending_focus_uri = None
+                self._checkpod_pending_focus_since = 0.0
+                return
+            self._local_media_finished_uri = None
 
         if self._is_checkpod_item_playing(focused_item):
             self._checkpod_pending_focus_uri = None

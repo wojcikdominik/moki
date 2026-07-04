@@ -434,3 +434,59 @@ class TestAdapterRecovery:
         show_calls = [c for c in mock_run.call_args_list
                       if c[0][0][:2] == ['bluetoothctl', 'show']]
         assert len(show_calls) >= 2
+
+
+# -----------------------------------------------------------------------
+# Reconnect backoff: absent speaker must not be hammered forever
+# -----------------------------------------------------------------------
+
+class TestReconnectBackoff:
+    """Exponential backoff after repeated reconnect failures."""
+
+    def test_first_failures_keep_quick_retry(self, bt):
+        bt._reconnect_failures = 1
+        assert bt._reconnect_backoff_cycles() == 6
+        bt._reconnect_failures = 3
+        assert bt._reconnect_backoff_cycles() == 6
+
+    def test_backoff_doubles_then_caps_at_five_minutes(self, bt):
+        bt._reconnect_failures = 4
+        assert bt._reconnect_backoff_cycles() == 12  # ~1 min
+        bt._reconnect_failures = 5
+        assert bt._reconnect_backoff_cycles() == 24  # ~2 min
+        bt._reconnect_failures = 6
+        assert bt._reconnect_backoff_cycles() == 48  # ~4 min
+        bt._reconnect_failures = 7
+        assert bt._reconnect_backoff_cycles() == 60  # ~5 min cap
+        bt._reconnect_failures = 100
+        assert bt._reconnect_backoff_cycles() == 60
+
+    def test_resume_monitoring_resets_backoff(self, bt):
+        bt._reconnect_failures = 50
+        bt._reconnect_cooldown = 60
+
+        bt.resume_monitoring()
+
+        assert bt._reconnect_failures == 0
+        assert bt._reconnect_cooldown == 0
+
+    @patch('moki.managers.bluetooth.subprocess.run')
+    def test_failed_light_connect_uses_backoff(self, mock_run, bt, settings):
+        """A failed connect attempt applies the backoff cooldown."""
+        settings.last_bt_device_mac = 'AA:BB:CC:DD:EE:FF'
+        bt._reconnect_failures = 5  # already failed a lot
+
+        def fake_run(cmd, **kw):
+            result = MagicMock()
+            result.returncode = 1
+            result.stdout = ''
+            return result
+
+        mock_run.side_effect = fake_run
+        dev = BluetoothDevice(mac='AA:BB:CC:DD:EE:FF', name='SoundForm Nano2',
+                              paired=True, connected=False, is_audio=True)
+
+        bt._try_auto_reconnect([dev])
+
+        assert bt._reconnect_failures == 6
+        assert bt._reconnect_cooldown == 48  # ~4 min

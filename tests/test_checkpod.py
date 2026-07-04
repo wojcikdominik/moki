@@ -985,6 +985,140 @@ def test_restart_checkpod_episode_clears_progress_and_plays_from_start():
     assert app._user_activated_playback is True
 
 
+def test_on_local_playback_stopped_clears_progress_when_finished():
+    """Natural end must clear progress instead of saving the end position."""
+    app = Moki.__new__(Moki)
+    app.checkpod_manager = SimpleNamespace(
+        clear_progress=MagicMock(), save_progress=MagicMock()
+    )
+    app.local_music_manager = SimpleNamespace(
+        clear_progress=MagicMock(), save_progress=MagicMock()
+    )
+    app._local_media_finished_uri = None
+    app._last_checkpod_context_uri = None
+    uri = 'urn:ard:episode:16407475'
+
+    Moki._on_local_playback_stopped(app, uri, 1461000, 1465000, 'Turnen')
+
+    app.checkpod_manager.clear_progress.assert_called_once_with(uri)
+    app.checkpod_manager.save_progress.assert_not_called()
+    assert app._local_media_finished_uri == uri
+
+
+def test_on_local_playback_stopped_saves_progress_mid_episode():
+    app = Moki.__new__(Moki)
+    app.checkpod_manager = SimpleNamespace(
+        clear_progress=MagicMock(), save_progress=MagicMock()
+    )
+    app.local_music_manager = SimpleNamespace(
+        clear_progress=MagicMock(), save_progress=MagicMock()
+    )
+    app._local_media_finished_uri = None
+    app._last_checkpod_context_uri = None
+    uri = 'urn:ard:episode:16407475'
+
+    Moki._on_local_playback_stopped(app, uri, 500000, 1465000, 'Turnen')
+
+    app.checkpod_manager.save_progress.assert_called_once_with(
+        uri, 500000, 1465000, 'Turnen', force=True
+    )
+    app.checkpod_manager.clear_progress.assert_not_called()
+    assert app._local_media_finished_uri is None
+
+
+def _make_autoplay_app(item):
+    """Minimal Moki for _update_checkpod_autoplay tests."""
+    app = Moki.__new__(Moki)
+    app._user_activated_playback = True
+    app._manual_pause_lock = False
+    app._checkpod_launch_lock = False
+    app._checkpod_play_in_progress = False
+    app._checkpod_pending_focus_uri = None
+    app._checkpod_pending_focus_since = 0.0
+    app._checkpod_play_failed_uri = None
+    app._checkpod_play_failed_at = 0.0
+    app._local_media_finished_uri = None
+    app.carousel = SimpleNamespace(settled=True)
+    app.touch = SimpleNamespace(dragging=False)
+    app.local_playback = SimpleNamespace(
+        get_state=lambda: (False, False, 0, 0, None, ''),
+    )
+    app._play_checkpod_item = MagicMock()
+    return app
+
+
+def test_checkpod_autoplay_skips_just_finished_episode():
+    """After natural EOF the same episode must not restart via focus autoplay."""
+    item = CatalogItem(id='1', uri='urn:ard:episode:1', name='Turnen', images=[])
+    app = _make_autoplay_app(item)
+    app._local_media_finished_uri = item.uri
+
+    Moki._update_checkpod_autoplay(app, item)
+
+    assert app._checkpod_pending_focus_uri is None
+    app._play_checkpod_item.assert_not_called()
+
+
+def test_checkpod_autoplay_resumes_after_focus_moves_away():
+    """Swiping to another episode clears the finished latch."""
+    finished = CatalogItem(id='1', uri='urn:ard:episode:1', name='Turnen', images=[])
+    other = CatalogItem(id='2', uri='urn:ard:episode:2', name='Ferien', images=[])
+    app = _make_autoplay_app(finished)
+    app._local_media_finished_uri = finished.uri
+
+    Moki._update_checkpod_autoplay(app, other)
+
+    assert app._local_media_finished_uri is None
+    assert app._checkpod_pending_focus_uri == other.uri
+
+
+def test_play_checkpod_item_ignores_stale_near_end_progress(tmp_path, monkeypatch):
+    """Progress saved at >=95% (old builds) must restart from the beginning."""
+    cache_dir = tmp_path / 'checkpod'
+    cache_dir.mkdir(parents=True)
+    mp3 = cache_dir / '16407475.mp3'
+    mp3.write_bytes(b'fake')
+    monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_CACHE_DIR', cache_dir)
+    monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_CATALOG_PATH', cache_dir / 'catalog.json')
+    monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_PROGRESS_PATH', cache_dir / 'progress.json')
+    monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_IMAGES_DIR', cache_dir / 'images')
+
+    manager = CheckPodManager()
+    uri = 'urn:ard:episode:16407475'
+    manager.save_progress(uri, 1461000, 1465000, 'Turnen')
+
+    app = Moki.__new__(Moki)
+    app._checkpod_play_in_progress = False
+    app._checkpod_play_target_uri = None
+    app._checkpod_play_failed_uri = None
+    app._checkpod_play_failed_at = 0.0
+    app._checkpod_launch_lock = True
+    app._local_media_finished_uri = None
+    app.app_screen = AppScreen.CHECKPOD
+    app.checkpod_manager = manager
+    app.volume = SimpleNamespace(unmute=MagicMock())
+    app.renderer = SimpleNamespace(invalidate=MagicMock())
+
+    played = {}
+
+    def fake_play(path, context_uri, track_name, start_position_ms=0, duration_ms=0):
+        played['start_position_ms'] = start_position_ms
+        return True
+
+    app.local_playback = SimpleNamespace(
+        play=fake_play,
+        get_state=lambda: (False, False, 0, 0, None, ''),
+    )
+    item = CatalogItem(id='16407475', uri=uri, name='Turnen', images=[])
+
+    with patch.object(manager, 'get_audio_url', return_value='https://example.com/ep.mp3'):
+        with patch('moki.app.run_async', side_effect=lambda fn: fn()):
+            Moki._play_checkpod_item(app, item)
+
+    assert played['start_position_ms'] == 0
+    assert manager.get_progress(uri) is None
+
+
 def test_refresh_lists_episodes_without_sync_cover_download(tmp_path, monkeypatch):
     cache_dir = tmp_path / 'checkpod'
     monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_CACHE_DIR', cache_dir)

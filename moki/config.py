@@ -272,6 +272,7 @@ PROGRESS_EXPIRY_HOURS = 96  # Expire saved progress after 96 hours
 CONTEXT_SWITCH_WATCHDOG_TIMEOUT = 25.0  # Hard failsafe for stuck context-switch loading
 FAILED_PLAY_EXPIRE_SEC = 20.0  # Clear stuck loader after failed play retry window
 FAILED_PLAY_AUTO_RETRY_SEC = 5.0  # One automatic retry while still connected
+LOCAL_MEDIA_FINISHED_RATIO = 0.95  # Position past this fraction of duration = episode finished
 STATUS_READY_MAX_AGE = 4.0  # Normal play gate: fresh librespot /status required
 STATUS_READY_WAKE_MAX_AGE = 15.0  # After wake, allow slightly older status snapshot
 STATUS_READY_WAKE_GRACE_SEC = 30.0  # How long after wake the relaxed gate applies
