@@ -717,7 +717,7 @@ class Moki:
             page_scroll = self.home_pager.scroll_x
         for index in visible_app_indices(len(self.renderer._home_apps), page_scroll):
             app = self.renderer._home_apps[index]
-            center = app_center(index, page_scroll, drag_offset if self._home_touch_active else 0.0)
+            center = app_center(index, page_scroll)
             if icon_hit_rect(center).collidepoint(pos):
                 return app.app_id
         return None
@@ -3385,8 +3385,10 @@ class Moki:
                 self._pressed_time = time.time()
                 self.renderer.invalidate()
             else:
-                self._home_touch.on_down(pos)
-                self._home_touch_active = True
+                self._pressed_button = None
+            # Icons also participate in swipes; a tap is decided on release.
+            self._home_touch.on_down(pos)
+            self._home_touch_active = True
             return
         
         x, y = pos
@@ -3421,29 +3423,38 @@ class Moki:
         pressed = self._pressed_button
         self._pressed_button = None
 
+        if self._home_touch_active:
+            self._home_touch.on_move(pos)
         drag_offset = self._home_touch.drag_offset if self._home_touch_active else 0.0
         page_scroll = self.home_pager.scroll_x - drag_offset / SCREEN_HEIGHT
-        action, velocity = self._home_touch.on_up(pos)
+        action, _ = self._home_touch.on_up(pos)
         self._home_touch_active = False
 
-        pages = home_page_count(len(self.renderer._home_apps))
-        if pages > 1 and action in ('left', 'right') and not self._home_touch.long_press_fired:
-            abs_vel = abs(velocity)
-            v_low, v_mid, v_high = VELOCITY_THRESHOLDS
-            velocity_bonus = 0 if abs_vel < v_low else (1 if abs_vel < v_mid else (2 if abs_vel < v_high else 3))
-            base_target = round(page_scroll)
-            if action == 'right':
-                target = min(self.home_pager.max_index, base_target + 1 + velocity_bonus)
-            else:
-                target = max(0, base_target - 1 - velocity_bonus)
+        moved = abs(drag_offset) > TouchHandler.SWIPE_MOVEMENT_THRESHOLD
+        if action in ('left', 'right') or moved or self._home_touch.long_press_fired:
+            # The next page lives to the right: dragging left reveals it.
+            # Anchor to the starting page, not the already dragged position,
+            # so a long swipe still advances exactly one page.
+            target = round(self.home_pager.scroll_x)
+            if not self._home_touch.long_press_fired:
+                if action == 'left':
+                    target += 1
+                elif action == 'right':
+                    target -= 1
+                else:
+                    target = round(page_scroll)
             self.home_pager.scroll_x = page_scroll
             self.home_pager.set_target(target)
+            logger.info(
+                f'Home swipe | direction={action} | offset={drag_offset:.0f}px '
+                f'| target_page={self.home_pager.target_index + 1}'
+            )
             self.renderer.invalidate()
             return
 
-        if pages > 1 and action == 'tap' and not pressed:
+        if not pressed:
             self.home_pager.scroll_x = page_scroll
-            self.home_pager.set_target(max(0, min(round(page_scroll), self.home_pager.max_index)))
+            self.home_pager.set_target(round(page_scroll))
             self.renderer.invalidate()
             return
 
@@ -4522,7 +4533,7 @@ class Moki:
         # Update carousel
         was_animating = not self.carousel.settled
         self.carousel.update(dt)
-        if self.app_screen == AppScreen.HOME:
+        if self.app_screen == AppScreen.HOME and not self._home_touch_active:
             self.home_pager.update(dt)
         if self._voice_search_phase == VoiceSearchPhase.RESULTS:
             self.voice_search_carousel.update(dt)

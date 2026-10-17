@@ -1,6 +1,7 @@
 """
 Home screen app grid — iPhone-style 4×2 launcher with paginated swipe.
 """
+import math
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
@@ -70,8 +71,8 @@ def visible_app_indices(app_count: int, page_scroll: float) -> List[int]:
     """App indices that may be visible around the current scroll position."""
     if app_count <= 0:
         return []
-    low_page = int(page_scroll - 0.6)
-    high_page = int(page_scroll + 0.6)
+    low_page = math.floor(page_scroll)
+    high_page = math.ceil(page_scroll)
     indices: List[int] = []
     for page in range(max(0, low_page), high_page + 1):
         start = page * HOME_APPS_PER_PAGE

@@ -1192,7 +1192,7 @@ class Renderer:
             app = apps[index]
             if app.icon is None:
                 continue
-            center = app_center(index, page_scroll, drag_offset)
+            center = app_center(index, page_scroll)
             if center[1] < -HOME_ICON_SIZE or center[1] > SCREEN_HEIGHT + HOME_ICON_SIZE:
                 continue
             press_id = f'home_{app.app_id}'
