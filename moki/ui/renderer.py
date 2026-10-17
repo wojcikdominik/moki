@@ -1164,7 +1164,7 @@ class Renderer:
     # ============================================
 
     def _draw_home_screen(self, ctx: 'RenderContext'):
-        """Draw paginated home launcher (4×2 grid, swipe between pages)."""
+        """Draw paginated home launcher (5×3 grid, swipe between pages)."""
         self._needs_full_redraw = True
         self.home_icon_rects = {}
 

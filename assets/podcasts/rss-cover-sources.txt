@@ -1,0 +1,10 @@
+Official podcast artwork, retrieved 2026-10-17 from each publisher's RSS feed.
+Resized to 146 x 146 pixels for the Moki launcher; no AI generation.
+
+GEOlino Spezial (assets/geolino.png)
+Feed: https://cdn.audiorella.com/podcasts/1688-geolino-spezial-der-wissenspodcast-fur-junge-entdeckerinnen-und-entdecker/feed.rss
+Artwork: https://cdn.audiorella.com/podcasts/1688-geolino-spezial-der-wissenspodcast-fur-junge-entdeckerinnen-und-entdecker/1688_cover.jpg?v=2
+
+Wunder dich schlau (assets/wunder.png)
+Feed: https://aenx0a.podcaster.de/wunderdichschlau.rss
+Artwork: https://files.pdcstrcdn.de/a/aenx0a/i/1194614/f/Postcast-Icon-Wunder_dich_schlau.jpg

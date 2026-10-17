@@ -13,6 +13,7 @@ from typing import Optional, List
 import pygame
 import requests
 
+from .api.rss_podcast import RssPodcastFeed
 from .config import (
     SCREEN_WIDTH, SCREEN_HEIGHT,
     LIBRESPOT_URL, LIBRESPOT_WS,
@@ -35,7 +36,7 @@ from .config import (
     LOCAL_MEDIA_FINISHED_RATIO,
     POSTHOG_API_KEY, POSTHOG_HOST, ANALYTICS_DISTINCT_ID,
     ANALYTICS_INCLUDE_CONTENT, ANALYTICS_USE_MACHINE_ID,
-    ARD_PODCASTS, DATA_DIR,
+    ARD_PODCASTS, RSS_PODCASTS, PODCAST_IDS, DATA_DIR,
     HOME_ICON_SIZE, HOME_ICON_SCREEN_X_FRAC, HOME_ICON_SCREEN_Y_FRAC,
     HOME_CHECKER_ICON_SCREEN_Y_FRAC, HOME_LOCAL_MUSIC_ICON_SCREEN_Y_FRAC,
     HOME_RADIO_ICON_SCREEN_Y_FRAC, HOME_SETTINGS_ICON_SCREEN_Y_FRAC, MPV_SOCKET_PATH,
@@ -633,7 +634,7 @@ class Moki:
     def _load_home_icon(self, icon_path: Path) -> Optional[pygame.Surface]:
         icon = pygame.image.load(icon_path).convert_alpha()
         icon_scaled = pygame.transform.smoothscale(icon, (HOME_ICON_SIZE, HOME_ICON_SIZE))
-        if icon_path.stem in ARD_PODCASTS:
+        if icon_path.stem in PODCAST_IDS:
             mask = pygame.Surface((HOME_ICON_SIZE, HOME_ICON_SIZE), pygame.SRCALPHA)
             pygame.draw.rect(mask, (255, 255, 255, 255), mask.get_rect(), border_radius=28)
             icon_scaled.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
@@ -652,6 +653,8 @@ class Moki:
             ('mokibot', ASSETS_DIR / 'mokibot.png'),
             ('settings', ASSETS_DIR / 'settings.png'),
             ('anna', ASSETS_DIR / 'anna.png'),
+            ('geolino', ASSETS_DIR / 'geolino.png'),
+            ('wunder', ASSETS_DIR / 'wunder.png'),
         ]
         try:
             bg = pygame.image.load(bg_path).convert()
@@ -696,6 +699,8 @@ class Moki:
             'lachlabor': lambda: self._open_checkpod_screen('lachlabor'),
             'maus': lambda: self._open_checkpod_screen('maus'),
             'anna': lambda: self._open_checkpod_screen('anna'),
+            'geolino': lambda: self._open_checkpod_screen('geolino'),
+            'wunder': lambda: self._open_checkpod_screen('wunder'),
             'local_music': self._open_local_music_screen,
             'radio': self._open_radio_screen,
             'mokibot': self._open_mokibot_screen,
@@ -751,7 +756,7 @@ class Moki:
     def _manager_for_context_uri(self, context_uri: str):
         if context_uri.startswith('local:music:'):
             return self.local_music_manager
-        if context_uri.startswith('urn:ard:episode:'):
+        if context_uri.startswith(('urn:ard:episode:', 'urn:podcast:episode:')):
             for manager in getattr(self, '_podcast_managers', {}).values():
                 if manager.owns_uri(context_uri):
                     return manager
@@ -794,7 +799,7 @@ class Moki:
         return (
             context_uri.startswith('radio:')
             or context_uri.startswith('local:music:')
-            or context_uri.startswith('urn:ard:episode:')
+            or context_uri.startswith(('urn:ard:episode:', 'urn:podcast:episode:'))
             or context_uri == MOKIBOT_TTS_CONTEXT_URI
         )
 
@@ -868,8 +873,16 @@ class Moki:
         managers = getattr(self, '_podcast_managers', None)
         if managers is not None:
             if podcast_id not in managers:
-                name, show_id = ARD_PODCASTS[podcast_id]
+                source = {}
+                if podcast_id in RSS_PODCASTS:
+                    name, feed_url = RSS_PODCASTS[podcast_id]
+                    source = {'page_fetcher': RssPodcastFeed(feed_url),
+                              'uri_prefix': 'urn:podcast:episode:'}
+                    show_id = None
+                else:
+                    name, show_id = ARD_PODCASTS[podcast_id]
                 managers[podcast_id] = CheckPodManager(
+                    **source,
                     show_id=show_id,
                     display_name=name,
                     cache_dir=DATA_DIR / 'podcasts' / podcast_id,
@@ -1374,7 +1387,7 @@ class Moki:
             return
         if context_uri.startswith('local:music:'):
             self._last_local_music_context_uri = context_uri
-        elif context_uri.startswith('urn:ard:episode:'):
+        elif context_uri.startswith(('urn:ard:episode:', 'urn:podcast:episode:')):
             self._last_checkpod_context_uri = context_uri
         if duration_ms > 0 and position_ms >= duration_ms * LOCAL_MEDIA_FINISHED_RATIO:
             # Natural end: clear progress and latch autoplay. Saving the

@@ -135,9 +135,9 @@ PROGRESS_BAR_WIDTH = 8
 # ============================================
 
 # Home icon grid (portrait coords: Y = user's horizontal, X = user's vertical).
-HOME_APPS_PER_PAGE = 8
-HOME_GRID_COLS = 4
-HOME_GRID_ROWS = 2
+HOME_APPS_PER_PAGE = 15
+HOME_GRID_COLS = 5
+HOME_GRID_ROWS = 3
 HOME_ICON_SIZE = 146
 HOME_ICON_GAP_Y = 36   # between columns along user's horizontal (1280px axis)
 HOME_ICON_GAP_X = 36   # between rows along user's vertical (720px axis)
@@ -187,6 +187,11 @@ ARD_PODCASTS = {
     'maus': ('Die Maus zum Hören', '69106028'),
     'anna': ('Anna und die wilden Tiere', '89079206'),
 }
+RSS_PODCASTS = {
+    'geolino': ('GEOlino Spezial', 'https://cdn.audiorella.com/podcasts/1688-geolino-spezial-der-wissenspodcast-fur-junge-entdeckerinnen-und-entdecker/feed.rss'),
+    'wunder': ('Wunder dich schlau', 'https://aenx0a.podcaster.de/wunderdichschlau.rss'),
+}
+PODCAST_IDS = frozenset(ARD_PODCASTS) | frozenset(RSS_PODCASTS)
 MPV_SOCKET_PATH = '/tmp/moki-mpv.sock'
 
 # ============================================

@@ -17,7 +17,7 @@ from typing import Optional, List, Dict
 import pygame
 
 from ..config import (
-    ARD_PODCASTS, DATA_DIR, ASSETS_DIR, COLORS, COVER_SIZE, COVER_SIZE_SMALL, IMAGE_CACHE_MAX_SIZE,
+    PODCAST_IDS, DATA_DIR, ASSETS_DIR, COLORS, COVER_SIZE, COVER_SIZE_SMALL, IMAGE_CACHE_MAX_SIZE,
     CHECKPOD_IMAGES_DIR, LOCAL_MUSIC_IMAGES_DIR, SEARCH_CACHE_DIR,
     SEARCH_CACHE_PATH_PREFIX, RADIO_IMAGE_PATH_PREFIX,
 )
@@ -98,7 +98,7 @@ class ImageCache:
         """Get the path to the correct pre-scaled image variant."""
         if image_path.startswith('/podcasts/'):
             parts = image_path.strip('/').split('/')
-            if len(parts) != 4 or parts[1] not in ARD_PODCASTS or parts[2] != 'images':
+            if len(parts) != 4 or parts[1] not in PODCAST_IDS or parts[2] != 'images':
                 return None
             base = Path(parts[3]).stem
             if size == COVER_SIZE_SMALL:

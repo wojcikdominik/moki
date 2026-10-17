@@ -90,7 +90,11 @@ class CheckPodManager:
         cache_dir: Optional[Path] = None,
         image_path_prefix: str = CHECKPOD_IMAGE_PATH_PREFIX,
         start_background: bool = True,
+        page_fetcher: Optional[Callable] = None,
+        uri_prefix: str = 'urn:ard:episode:',
     ):
+        self._page_fetcher = page_fetcher
+        self.uri_prefix = uri_prefix
         self.show_id = show_id
         self.display_name = display_name
         self.cache_dir = cache_dir if cache_dir is not None else CHECKPOD_CACHE_DIR
@@ -125,6 +129,8 @@ class CheckPodManager:
             self._backfill_image_urls_if_needed()
 
     def _fetch_page(self, **kwargs):
+        if self._page_fetcher is not None:
+            return self._page_fetcher(**kwargs)
         if self.show_id is not None:
             kwargs['show_id'] = self.show_id
         return fetch_episodes_page(**kwargs)
@@ -162,7 +168,7 @@ class CheckPodManager:
             return self._episode_audio_urls.get(episode_id)
 
     def get_episode_id_for_uri(self, uri: str) -> Optional[str]:
-        prefix = 'urn:ard:episode:'
+        prefix = self.uri_prefix
         if uri.startswith(prefix):
             return uri[len(prefix):]
         return None
@@ -608,7 +614,7 @@ class CheckPodManager:
                 if not isinstance(entry, dict):
                     continue
                 episode_id = str(entry.get('id') or '')
-                uri = entry.get('uri') or f'urn:ard:episode:{episode_id}'
+                uri = entry.get('uri') or f'{self.uri_prefix}{episode_id}'
                 title = entry.get('title') or 'Folge'
                 image = entry.get('image')
                 if image and not self._image_path_exists(image):
@@ -834,7 +840,7 @@ class CheckPodManager:
             if episode_id == active_episode_id:
                 continue
 
-            context_uri = f'urn:ard:episode:{episode_id}'
+            context_uri = f'{self.uri_prefix}{episode_id}'
             entry = progress_data.get(context_uri)
             try:
                 if entry and entry.get('updatedAt'):

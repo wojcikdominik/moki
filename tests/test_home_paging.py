@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from moki.app import Moki
-from moki.config import SCREEN_HEIGHT
+from moki.config import SCREEN_HEIGHT, HOME_APPS_PER_PAGE
 from moki.handlers.touch import TouchHandler
 from moki.managers.carousel import SmoothCarousel
 from moki.models import AppScreen
@@ -13,7 +13,7 @@ from moki.ui.home_launcher import HomeAppEntry, app_center, visible_app_indices
 from moki.ui.renderer import Renderer
 
 
-def make_app(page=0, icon=None, count=9):
+def make_app(page=0, icon=None, count=HOME_APPS_PER_PAGE + 1):
     app = Moki.__new__(Moki)
     app.app_screen = AppScreen.HOME
     app.setup_menu = SimpleNamespace(is_open=False)
@@ -61,7 +61,7 @@ def test_right_swipe_returns_to_first_page():
 
 
 def test_long_swipe_advances_one_page_not_two():
-    app = make_app(count=24)
+    app = make_app(count=HOME_APPS_PER_PAGE * 3)
     swipe(app, -900)
     assert app.home_pager.scroll_x == 1
 
@@ -124,5 +124,5 @@ def test_hit_target_matches_rendered_position_during_drag():
 
 
 def test_adjacent_page_is_drawn_as_soon_as_it_enters_view():
-    assert 8 in visible_app_indices(9, 0.33)
-    assert 0 in visible_app_indices(9, 0.67)
+    assert HOME_APPS_PER_PAGE in visible_app_indices(HOME_APPS_PER_PAGE + 1, 0.33)
+    assert 0 in visible_app_indices(HOME_APPS_PER_PAGE + 1, 0.67)

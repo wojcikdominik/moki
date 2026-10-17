@@ -32,7 +32,7 @@ def home_page_count(app_count: int) -> int:
 
 
 def slot_center(slot: int) -> Tuple[int, int]:
-    """Center of a grid slot (0–7) on one page. X = user vertical, Y = user horizontal."""
+    """Center of a grid slot (zero-based) on one page. X = user vertical, Y = user horizontal."""
     col = slot % HOME_GRID_COLS
     row = slot // HOME_GRID_COLS
 
