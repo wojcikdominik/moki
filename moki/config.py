@@ -185,6 +185,7 @@ CHECKPOD_DOWNLOAD_RETENTION_DAYS = 7
 ARD_PODCASTS = {
     'lachlabor': ('Lachlabor', '12050715'),
     'maus': ('Die Maus zum Hören', '69106028'),
+    'anna': ('Anna und die wilden Tiere', '89079206'),
 }
 MPV_SOCKET_PATH = '/tmp/moki-mpv.sock'
 

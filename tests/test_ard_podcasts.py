@@ -141,7 +141,7 @@ def test_podcast_cover_resolution_and_icon_dimensions(tmp_path):
         assert cache._get_variant_path('/podcasts/lachlabor/images/1.png', COVER_SIZE) == image
         assert cache._get_variant_path('/podcasts/unknown/images/1.png', COVER_SIZE) is None
     assets = Path(__file__).resolve().parents[1] / 'assets'
-    for name in ('lachlabor', 'maus'):
+    for name in ARD_PODCASTS:
         with Image.open(assets / f'{name}.png') as icon:
             assert icon.size == (HOME_ICON_SIZE, HOME_ICON_SIZE)
 
@@ -166,3 +166,23 @@ def test_cover_repair_deduplicates_pending_jobs(tmp_path):
         thread.call_args.kwargs['target']()
         render.assert_called_once()
         assert not lab._cover_jobs
+
+
+def test_anna_uses_own_feed_and_preserves_progress(tmp_path):
+    anna = manager(tmp_path, 'anna')
+    with patch('moki.managers.checkpod_manager.fetch_episodes_page', return_value=page('anna-1')) as fetch:
+        episodes = anna._fetch_page()
+        fetch.assert_called_once_with(show_id='89079206')
+    anna._apply_episode_page(episodes, mode='replace')
+    anna.save_progress('urn:ard:episode:anna-1', 4000, 10000)
+    restored = manager(tmp_path, 'anna')
+    assert restored.items[0].artist == 'Anna und die wilden Tiere'
+    assert restored.get_progress('urn:ard:episode:anna-1')['position'] == 4000
+    assert manager(tmp_path).get_progress('urn:ard:episode:anna-1') is None
+
+
+def test_anna_launcher_opens_shared_podcast_screen():
+    app = Moki.__new__(Moki)
+    app._open_checkpod_screen = MagicMock()
+    app._open_home_app('anna')
+    app._open_checkpod_screen.assert_called_once_with('anna')

@@ -633,7 +633,7 @@ class Moki:
     def _load_home_icon(self, icon_path: Path) -> Optional[pygame.Surface]:
         icon = pygame.image.load(icon_path).convert_alpha()
         icon_scaled = pygame.transform.smoothscale(icon, (HOME_ICON_SIZE, HOME_ICON_SIZE))
-        if icon_path.name in ('lachlabor.png', 'maus.png'):
+        if icon_path.stem in ARD_PODCASTS:
             mask = pygame.Surface((HOME_ICON_SIZE, HOME_ICON_SIZE), pygame.SRCALPHA)
             pygame.draw.rect(mask, (255, 255, 255, 255), mask.get_rect(), border_radius=28)
             icon_scaled.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
@@ -651,6 +651,7 @@ class Moki:
             ('radio', ASSETS_DIR / 'radio-teddy.png'),
             ('mokibot', ASSETS_DIR / 'mokibot.png'),
             ('settings', ASSETS_DIR / 'settings.png'),
+            ('anna', ASSETS_DIR / 'anna.png'),
         ]
         try:
             bg = pygame.image.load(bg_path).convert()
@@ -694,6 +695,7 @@ class Moki:
             'checker': self._open_checkpod_screen,
             'lachlabor': lambda: self._open_checkpod_screen('lachlabor'),
             'maus': lambda: self._open_checkpod_screen('maus'),
+            'anna': lambda: self._open_checkpod_screen('anna'),
             'local_music': self._open_local_music_screen,
             'radio': self._open_radio_screen,
             'mokibot': self._open_mokibot_screen,
