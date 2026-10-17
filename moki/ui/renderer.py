@@ -393,7 +393,7 @@ class Renderer:
             self.settings_button_rect = None
             if ctx.app_screen == AppScreen.CHECKPOD:
                 if ctx.checkpod_refreshing:
-                    line1 = self._render_text_rotated('Lädt CheckPod…', self.font_medium, COLORS['text_secondary'])
+                    line1 = self._render_text_rotated('Lädt Folgen…', self.font_medium, COLORS['text_secondary'])
                 else:
                     line1 = self._render_text_rotated(
                         'Keine Folgen geladen — später erneut versuchen',

@@ -181,6 +181,11 @@ CHECKPOD_EPISODE_LIMIT = 30
 CHECKPOD_LOAD_MORE_THRESHOLD = 2
 CHECKPOD_IMAGE_PATH_PREFIX = '/checkpod/images/'
 CHECKPOD_DOWNLOAD_RETENTION_DAYS = 7
+# Additional ARD podcasts use the same player and separate on-disk libraries.
+ARD_PODCASTS = {
+    'lachlabor': ('Lachlabor', '12050715'),
+    'maus': ('Die Maus zum Hören', '69106028'),
+}
 MPV_SOCKET_PATH = '/tmp/moki-mpv.sock'
 
 # ============================================

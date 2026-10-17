@@ -369,6 +369,7 @@ def test_play_checkpod_item_sets_play_failed_on_cache_error(tmp_path, monkeypatc
 
     manager = CheckPodManager()
     app = Moki.__new__(Moki)
+    app.app_screen = AppScreen.CHECKPOD
     app._checkpod_play_in_progress = False
     app._checkpod_play_target_uri = None
     app._checkpod_play_failed_uri = None
@@ -565,6 +566,7 @@ def test_open_checkpod_screen_sets_launch_lock():
     app._update_carousel_max_index = MagicMock()
     app._last_checkpod_context_uri = None
     app.checkpod_manager = SimpleNamespace(
+        items=[],
         refresh_episodes=MagicMock(),
         cleanup_stale_downloads=MagicMock(),
         get_display_items=lambda: [],
@@ -580,7 +582,9 @@ def test_open_checkpod_screen_sets_launch_lock():
     assert app.selected_index == 0
     app._pause_active_playback.assert_called_once_with('checkpod_open')
     app.local_playback.warm_up.assert_called_once()
-    mock_async.assert_called_once_with(app._refresh_checkpod_episodes)
+    mock_async.assert_called_once()
+    mock_async.call_args.args[0]()
+    app.checkpod_manager.refresh_episodes.assert_called_once()
 
 
 def test_open_home_screen_stops_local_playback():

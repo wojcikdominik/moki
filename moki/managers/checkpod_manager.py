@@ -34,6 +34,9 @@ logger = logging.getLogger(__name__)
 # Bump when cover processing changes so existing caches are regenerated once.
 CHECKPOD_IMAGE_VERSION = 6
 
+# All podcast libraries share one image decoder to limit peak RAM on Pi 3.
+_COVER_PROCESSING_LOCK = threading.Lock()
+
 
 def _fit_cover_to_square(img: Image.Image, size: int) -> Image.Image:
     """Scale image to fit inside size×size without cropping (letterbox)."""
@@ -81,7 +84,20 @@ class CheckPodManager:
         on_toast: Optional[Callable[[str], None]] = None,
         on_invalidate: Optional[Callable[[], None]] = None,
         get_progress_expiry: Optional[Callable[[], int]] = None,
+        *,
+        show_id: Optional[str] = None,
+        display_name: str = 'Checker Tobi',
+        cache_dir: Optional[Path] = None,
+        image_path_prefix: str = CHECKPOD_IMAGE_PATH_PREFIX,
+        start_background: bool = True,
     ):
+        self.show_id = show_id
+        self.display_name = display_name
+        self.cache_dir = cache_dir if cache_dir is not None else CHECKPOD_CACHE_DIR
+        self.images_dir = self.cache_dir / 'images' if cache_dir is not None else CHECKPOD_IMAGES_DIR
+        self.catalog_path = self.cache_dir / 'catalog.json' if cache_dir is not None else CHECKPOD_CATALOG_PATH
+        self.progress_path = self.cache_dir / 'progress.json' if cache_dir is not None else CHECKPOD_PROGRESS_PATH
+        self.image_path_prefix = image_path_prefix
         self._on_toast = on_toast or (lambda msg: None)
         self._on_invalidate = on_invalidate or (lambda: None)
         self._get_progress_expiry = get_progress_expiry or (lambda: PROGRESS_EXPIRY_HOURS)
@@ -97,13 +113,26 @@ class CheckPodManager:
         self._end_cursor: Optional[str] = None
         self._cache_lock = threading.Lock()
         self._url_sync_in_progress = False
+        self._cover_jobs: set[str] = set()
+        self._catalog_write_lock = threading.Lock()
 
-        CHECKPOD_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        CHECKPOD_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.images_dir.mkdir(parents=True, exist_ok=True)
         self._load_catalog_from_disk()
         self.cleanup_stale_downloads()
-        self._repair_missing_covers()
-        self._backfill_image_urls_if_needed()
+        if start_background:
+            self._repair_missing_covers()
+            self._backfill_image_urls_if_needed()
+
+    def _fetch_page(self, **kwargs):
+        if self.show_id is not None:
+            kwargs['show_id'] = self.show_id
+        return fetch_episodes_page(**kwargs)
+
+    def owns_uri(self, uri: str) -> bool:
+        episode_id = self.get_episode_id_for_uri(uri)
+        with self._lock:
+            return episode_id in self._episode_audio_urls
 
     @property
     def items(self) -> List[CatalogItem]:
@@ -139,7 +168,7 @@ class CheckPodManager:
         return None
 
     def cached_mp3_path(self, episode_id: str) -> Path:
-        return CHECKPOD_CACHE_DIR / f'{episode_id}.mp3'
+        return self.cache_dir / f'{episode_id}.mp3'
 
     def is_cached(self, episode_id: str) -> bool:
         return self.cached_mp3_path(episode_id).exists()
@@ -148,7 +177,7 @@ class CheckPodManager:
         """Look up a fresh audio URL from ARD (paginates until found)."""
         cursor = None
         while True:
-            page = fetch_episodes_page(after=cursor)
+            page = self._fetch_page(after=cursor)
             for ep in page.episodes:
                 if ep.id == episode_id:
                     with self._lock:
@@ -227,7 +256,7 @@ class CheckPodManager:
             empty = not self._items
         pending_load_more = False
         try:
-            page = fetch_episodes_page()
+            page = self._fetch_page()
             if not page.episodes:
                 logger.info('CheckPod refresh returned no episodes (keeping cache)')
                 return False
@@ -258,7 +287,7 @@ class CheckPodManager:
                 return False
             self._loading_more = True
         try:
-            page = fetch_episodes_page(after=cursor)
+            page = self._fetch_page(after=cursor)
             if not page.episodes:
                 with self._lock:
                     self._has_more = False
@@ -319,7 +348,7 @@ class CheckPodManager:
                 uri=ep.uri,
                 name=ep.title,
                 type='episode',
-                artist='Checker Tobi',
+                artist=self.display_name,
                 image=image_path,
             ))
             page_audio_urls[ep.id] = ep.audio_url
@@ -367,7 +396,13 @@ class CheckPodManager:
             self._catalog_entry_for_item(item, self._episode_audio_urls.get(item.id))
             for item in older_tail
         ]
-        merged_catalog = page_catalog_entries + tail_catalog_entries
+        if mode == 'append':
+            merged_catalog = [
+                self._catalog_entry_for_item(item, merged_audio.get(item.id))
+                for item in existing_items
+            ] + page_catalog_entries
+        else:
+            merged_catalog = page_catalog_entries + tail_catalog_entries
 
         self._save_catalog({
             'updated_at': datetime.now().isoformat(),
@@ -479,7 +514,7 @@ class CheckPodManager:
                 audio_updates = 0
                 while True:
                     try:
-                        page = fetch_episodes_page(after=cursor)
+                        page = self._fetch_page(after=cursor)
                     except Exception as e:
                         logger.warning(f'CheckPod catalog URL sync failed: {e}', exc_info=True)
                         return
@@ -487,13 +522,14 @@ class CheckPodManager:
                         for ep in page.episodes:
                             if ep.id not in catalog_ids:
                                 continue
+                            catalog_ids.discard(ep.id)
                             if ep.image_url and self._episode_image_urls.get(ep.id) != ep.image_url:
                                 self._episode_image_urls[ep.id] = ep.image_url
                                 image_updates += 1
                             if ep.audio_url and self._episode_audio_urls.get(ep.id) != ep.audio_url:
                                 self._episode_audio_urls[ep.id] = ep.audio_url
                                 audio_updates += 1
-                    if not page.has_next_page:
+                    if not catalog_ids or not page.has_next_page:
                         break
                     cursor = page.end_cursor
                 if image_updates or audio_updates:
@@ -511,45 +547,59 @@ class CheckPodManager:
         threading.Thread(target=_run, daemon=True, name='checkpod-catalog-url-sync').start()
 
     def _cached_image_path(self, episode_id: str) -> Optional[str]:
-        main_path = CHECKPOD_IMAGES_DIR / f'{episode_id}.png'
+        main_path = self.images_dir / f'{episode_id}.png'
         if main_path.exists():
-            return f'{CHECKPOD_IMAGE_PATH_PREFIX}{episode_id}.png'
+            return f'{self.image_path_prefix}{episode_id}.png'
         return None
 
     def _fetch_episode_images_async(self, episodes: List[ArdEpisode]):
+        # Refresh, repair and URL-sync can request the same covers together.
+        # Queue each episode once; all libraries share the decoder lock above.
+        with self._lock:
+            pending = []
+            for episode in episodes:
+                if episode.id not in self._cover_jobs:
+                    self._cover_jobs.add(episode.id)
+                    pending.append(episode)
+        if not pending:
+            return
+
         def _run():
             changed = False
-            for ep in episodes:
-                if ep.image_url:
+            try:
+                for ep in pending:
+                    if ep.image_url:
+                        with self._lock:
+                            self._episode_image_urls[ep.id] = ep.image_url
+                    image_path = self._ensure_episode_image(ep)
+                    if not image_path:
+                        continue
                     with self._lock:
-                        self._episode_image_urls[ep.id] = ep.image_url
-                image_path = self._ensure_episode_image(ep)
-                if not image_path:
-                    continue
+                        for item in self._items:
+                            if item.id == ep.id:
+                                item.image = image_path
+                                changed = True
+                                break
+                    self._on_invalidate()
+                if changed:
+                    self._persist_catalog()
+            finally:
                 with self._lock:
-                    for item in self._items:
-                        if item.id == ep.id:
-                            item.image = image_path
-                            changed = True
-                            break
-            if not changed:
-                return
-            self._persist_catalog()
-            self._on_invalidate()
+                    self._cover_jobs.difference_update(ep.id for ep in pending)
 
         threading.Thread(target=_run, daemon=True, name='checkpod-covers').start()
 
     def _image_path_exists(self, image_path: Optional[str]) -> bool:
-        if not image_path or not image_path.startswith(CHECKPOD_IMAGE_PATH_PREFIX):
+        if not image_path or not image_path.startswith(self.image_path_prefix):
             return bool(image_path)
-        base = image_path.replace(CHECKPOD_IMAGE_PATH_PREFIX, '').replace('.png', '')
-        return (CHECKPOD_IMAGES_DIR / f'{base}.png').exists()
+        base = image_path.replace(self.image_path_prefix, '').replace('.png', '')
+        return (self.images_dir / f'{base}.png').exists()
 
     def _load_catalog_from_disk(self):
-        if not CHECKPOD_CATALOG_PATH.exists():
+        if not self.catalog_path.exists():
             return
         try:
-            data = json.loads(CHECKPOD_CATALOG_PATH.read_text())
+            data = json.loads(self.catalog_path.read_text())
             episodes = data.get('episodes') or []
             items = []
             audio_urls = {}
@@ -571,7 +621,7 @@ class CheckPodManager:
                         uri=uri,
                         name=title,
                         type='episode',
-                        artist='Checker Tobi',
+                        artist=self.display_name,
                         image=image,
                     ))
                     if entry.get('audio_url'):
@@ -588,32 +638,37 @@ class CheckPodManager:
             logger.warning(f'Failed to load CheckPod catalog: {e}', exc_info=True)
 
     def _save_catalog(self, data: dict):
-        temp = CHECKPOD_CATALOG_PATH.with_suffix('.json.tmp')
-        temp.write_text(json.dumps(data, indent=2))
-        os.replace(temp, CHECKPOD_CATALOG_PATH)
+        with self._catalog_write_lock:
+            temp = self.catalog_path.with_suffix('.json.tmp')
+            temp.write_text(json.dumps(data, indent=2))
+            os.replace(temp, self.catalog_path)
 
     def _should_regenerate_images(self) -> bool:
-        if not CHECKPOD_CATALOG_PATH.exists():
+        if not self.catalog_path.exists():
             return True
         try:
-            data = json.loads(CHECKPOD_CATALOG_PATH.read_text())
+            data = json.loads(self.catalog_path.read_text())
             return int(data.get('image_version', 1)) < CHECKPOD_IMAGE_VERSION
         except (json.JSONDecodeError, OSError, TypeError, ValueError):
             return True
 
     def _delete_episode_images(self, base_name: str):
         for suffix in ('', '_small', '_dim', '_small_dim'):
-            path = CHECKPOD_IMAGES_DIR / f'{base_name}{suffix}.png'
+            path = self.images_dir / f'{base_name}{suffix}.png'
             if path.exists():
                 path.unlink()
 
     def _ensure_episode_image(self, episode: ArdEpisode, force: bool = False) -> Optional[str]:
+        with _COVER_PROCESSING_LOCK:
+            return self._ensure_episode_image_serial(episode, force)
+
+    def _ensure_episode_image_serial(self, episode: ArdEpisode, force: bool = False) -> Optional[str]:
         base_name = episode.id
         if force:
             self._delete_episode_images(base_name)
-        main_path = CHECKPOD_IMAGES_DIR / f'{base_name}.png'
+        main_path = self.images_dir / f'{base_name}.png'
         if main_path.exists():
-            return f'{CHECKPOD_IMAGE_PATH_PREFIX}{base_name}.png'
+            return f'{self.image_path_prefix}{base_name}.png'
         if not episode.image_url:
             return None
         try:
@@ -628,10 +683,10 @@ class CheckPodManager:
                 fitted = _prepare_checkpod_cover(img, size)
                 radius = max(12, size // 25)
                 processed = apply_rounded_corners_pil(fitted, radius)
-                processed.save(CHECKPOD_IMAGES_DIR / f'{base_name}{suffix}.png', 'PNG')
+                processed.save(self.images_dir / f'{base_name}{suffix}.png', 'PNG')
                 dimmed = apply_dimming(processed)
-                dimmed.save(CHECKPOD_IMAGES_DIR / f'{base_name}{suffix}_dim.png', 'PNG')
-            return f'{CHECKPOD_IMAGE_PATH_PREFIX}{base_name}.png'
+                dimmed.save(self.images_dir / f'{base_name}{suffix}_dim.png', 'PNG')
+            return f'{self.image_path_prefix}{base_name}.png'
         except (requests.RequestException, OSError, ValueError) as e:
             logger.warning(f'Failed to download CheckPod cover {episode.id}: {e}')
             return None
@@ -639,17 +694,17 @@ class CheckPodManager:
     def _load_progress_data(self) -> dict:
         with self._progress_lock:
             try:
-                if CHECKPOD_PROGRESS_PATH.exists():
-                    return json.loads(CHECKPOD_PROGRESS_PATH.read_text())
+                if self.progress_path.exists():
+                    return json.loads(self.progress_path.read_text())
             except (json.JSONDecodeError, OSError) as e:
                 logger.warning(f'Error reading CheckPod progress: {e}')
             return {}
 
     def _save_progress_data(self, data: dict):
         with self._progress_lock:
-            temp = CHECKPOD_PROGRESS_PATH.with_suffix('.json.tmp')
+            temp = self.progress_path.with_suffix('.json.tmp')
             temp.write_text(json.dumps(data, indent=2))
-            os.replace(temp, CHECKPOD_PROGRESS_PATH)
+            os.replace(temp, self.progress_path)
 
     def get_progress(self, context_uri: str) -> Optional[dict]:
         try:
@@ -774,7 +829,7 @@ class CheckPodManager:
         deleted = 0
         now = datetime.now()
 
-        for mp3_path in sorted(CHECKPOD_CACHE_DIR.glob('*.mp3')):
+        for mp3_path in sorted(self.cache_dir.glob('*.mp3')):
             episode_id = mp3_path.stem
             if episode_id == active_episode_id:
                 continue
@@ -809,7 +864,7 @@ class CheckPodManager:
                 f'(last used {last_used.isoformat()}, age={age_days:.1f}d)'
             )
 
-        for tmp_path in CHECKPOD_CACHE_DIR.glob('*.mp3.tmp'):
+        for tmp_path in self.cache_dir.glob('*.mp3.tmp'):
             try:
                 age_days = (now - datetime.fromtimestamp(tmp_path.stat().st_mtime)).total_seconds() / 86400
                 if age_days >= max_age_days:

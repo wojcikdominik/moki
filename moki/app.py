@@ -35,6 +35,7 @@ from .config import (
     LOCAL_MEDIA_FINISHED_RATIO,
     POSTHOG_API_KEY, POSTHOG_HOST, ANALYTICS_DISTINCT_ID,
     ANALYTICS_INCLUDE_CONTENT, ANALYTICS_USE_MACHINE_ID,
+    ARD_PODCASTS, DATA_DIR,
     HOME_ICON_SIZE, HOME_ICON_SCREEN_X_FRAC, HOME_ICON_SCREEN_Y_FRAC,
     HOME_CHECKER_ICON_SCREEN_Y_FRAC, HOME_LOCAL_MUSIC_ICON_SCREEN_Y_FRAC,
     HOME_RADIO_ICON_SCREEN_Y_FRAC, HOME_SETTINGS_ICON_SCREEN_Y_FRAC, MPV_SOCKET_PATH,
@@ -335,7 +336,10 @@ class Moki:
         if not self.mock_mode and isinstance(self.api, LibrespotAPI):
             self.api._on_transport_failure = self.librespot_recovery.note_transport_failure
 
+        self._active_podcast_id = 'checker'
+        self._podcast_managers = {}
         self.checkpod_manager = CheckPodManager(
+            start_background=False,
             on_toast=self._show_toast,
             on_invalidate=lambda: (
                 self._update_carousel_max_index(),
@@ -343,10 +347,7 @@ class Moki:
             ),
             get_progress_expiry=lambda: self.settings.progress_expiry_hours,
         )
-        self.checkpod_manager.cleanup_stale_downloads()
-        if not self.checkpod_manager.items:
-            run_async(self._refresh_checkpod_episodes)
-            logger.info('CheckPod catalog prefetch scheduled (empty catalog)')
+        self._podcast_managers['checker'] = self.checkpod_manager
         self.local_music_manager = LocalMusicManager(
             on_toast=self._show_toast,
             on_invalidate=lambda: (
@@ -632,6 +633,10 @@ class Moki:
     def _load_home_icon(self, icon_path: Path) -> Optional[pygame.Surface]:
         icon = pygame.image.load(icon_path).convert_alpha()
         icon_scaled = pygame.transform.smoothscale(icon, (HOME_ICON_SIZE, HOME_ICON_SIZE))
+        if icon_path.name in ('lachlabor.png', 'maus.png'):
+            mask = pygame.Surface((HOME_ICON_SIZE, HOME_ICON_SIZE), pygame.SRCALPHA)
+            pygame.draw.rect(mask, (255, 255, 255, 255), mask.get_rect(), border_radius=28)
+            icon_scaled.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
         return pygame.transform.rotate(icon_scaled, -90)
 
     def _load_home_assets(self):
@@ -640,6 +645,8 @@ class Moki:
         app_defs = [
             ('musik', ASSETS_DIR / 'musik.png'),
             ('checker', ASSETS_DIR / 'Checkpod.png'),
+            ('lachlabor', ASSETS_DIR / 'lachlabor.png'),
+            ('maus', ASSETS_DIR / 'maus.png'),
             ('local_music', ASSETS_DIR / 'local-music.png'),
             ('radio', ASSETS_DIR / 'radio-teddy.png'),
             ('mokibot', ASSETS_DIR / 'mokibot.png'),
@@ -685,6 +692,8 @@ class Moki:
         handlers = {
             'musik': self._open_spotify_screen,
             'checker': self._open_checkpod_screen,
+            'lachlabor': lambda: self._open_checkpod_screen('lachlabor'),
+            'maus': lambda: self._open_checkpod_screen('maus'),
             'local_music': self._open_local_music_screen,
             'radio': self._open_radio_screen,
             'mokibot': self._open_mokibot_screen,
@@ -741,6 +750,9 @@ class Moki:
         if context_uri.startswith('local:music:'):
             return self.local_music_manager
         if context_uri.startswith('urn:ard:episode:'):
+            for manager in getattr(self, '_podcast_managers', {}).values():
+                if manager.owns_uri(context_uri):
+                    return manager
             return self.checkpod_manager
         return None
 
@@ -847,10 +859,31 @@ class Moki:
         self.renderer.invalidate()
         logger.info('Spotify screen opened (launch lock active)')
 
-    def _open_checkpod_screen(self):
+    def _open_checkpod_screen(self, podcast_id: str = 'checker'):
         """Open CheckPod episode carousel without auto-starting playback."""
         self._pause_active_playback('checkpod_open')
         self._set_manual_pause_lock('checkpod_open')
+        managers = getattr(self, '_podcast_managers', None)
+        if managers is not None:
+            if podcast_id not in managers:
+                name, show_id = ARD_PODCASTS[podcast_id]
+                managers[podcast_id] = CheckPodManager(
+                    show_id=show_id,
+                    display_name=name,
+                    cache_dir=DATA_DIR / 'podcasts' / podcast_id,
+                    image_path_prefix=f'/podcasts/{podcast_id}/images/',
+                    start_background=False,
+                    on_toast=self._show_toast,
+                    on_invalidate=self.renderer.invalidate,
+                    get_progress_expiry=lambda: self.settings.progress_expiry_hours,
+                )
+            self.checkpod_manager = managers[podcast_id]
+            self._active_podcast_id = podcast_id
+        self._last_checkpod_context_uri = None
+        self._checkpod_load_more_scheduled = False
+        self._checkpod_play_failed_uri = None
+        self._local_media_finished_uri = None
+        self._podcast_screen_generation = getattr(self, '_podcast_screen_generation', 0) + 1
         self.app_screen = AppScreen.CHECKPOD
         self._checkpod_launch_lock = True
         self._spotify_launch_lock = False
@@ -864,9 +897,10 @@ class Moki:
         self._update_carousel_max_index()
         self._pressed_button = None
         self.renderer.invalidate()
-        run_async(self._refresh_checkpod_episodes)
+        manager = self.checkpod_manager
+        run_async(lambda: self._refresh_checkpod_episodes(manager))
         self.local_playback.warm_up()
-        logger.info('CheckPod screen opened (launch lock active)')
+        logger.info(f'Podcast screen opened | id={podcast_id} | launch lock active')
 
     def _open_local_music_screen(self):
         """Open local MP3 carousel without auto-starting playback."""
@@ -1235,12 +1269,13 @@ class Moki:
             self._pressed_button = None
             self.renderer.invalidate()
 
-    def _refresh_checkpod_episodes(self):
+    def _refresh_checkpod_episodes(self, manager=None):
         """Refresh ARD catalog and prune stale downloads."""
-        self.checkpod_manager.refresh_episodes()
+        manager = manager or self.checkpod_manager
+        manager.refresh_episodes()
         _, _, _, _, context_uri, _ = self.local_playback.get_state()
-        self.checkpod_manager.cleanup_stale_downloads(active_context_uri=context_uri)
-        if self.app_screen == AppScreen.CHECKPOD:
+        manager.cleanup_stale_downloads(active_context_uri=context_uri)
+        if self.app_screen == AppScreen.CHECKPOD and manager is self.checkpod_manager:
             self._update_carousel_max_index()
             self.renderer.invalidate()
             self._maybe_load_more_checkpod_episodes()
@@ -1260,27 +1295,30 @@ class Moki:
         if self.selected_index < threshold:
             return
         self._checkpod_load_more_scheduled = True
-        run_async(self._load_more_checkpod_episodes)
+        manager = self.checkpod_manager
+        run_async(lambda: self._load_more_checkpod_episodes(manager))
 
-    def _load_more_checkpod_episodes(self):
+    def _load_more_checkpod_episodes(self, manager=None):
+        manager = manager or self.checkpod_manager
         try:
-            added = self.checkpod_manager.load_more_episodes()
+            added = manager.load_more_episodes()
             if not added:
                 return
-            if self.app_screen != AppScreen.CHECKPOD:
+            if self.app_screen != AppScreen.CHECKPOD or manager is not self.checkpod_manager:
                 logger.info(
                     f'CheckPod older episodes loaded in background | '
-                    f'total={len(self.checkpod_manager.items)}'
+                    f'total={len(manager.items)}'
                 )
                 return
             self._update_carousel_max_index()
             self.renderer.invalidate()
             logger.info(
-                f'CheckPod older episodes loaded | total={len(self.checkpod_manager.items)} '
+                f'CheckPod older episodes loaded | total={len(manager.items)} '
                 f'| index={self.selected_index}'
             )
         finally:
-            self._checkpod_load_more_scheduled = False
+            if manager is self.checkpod_manager:
+                self._checkpod_load_more_scheduled = False
 
     def _refresh_local_music_catalog(self):
         """Rescan on-disk MP3 library."""
@@ -1294,7 +1332,7 @@ class Moki:
             return 'Lokale Musik'
         if self.app_screen == AppScreen.RADIO:
             return 'Live'
-        return 'Checker Tobi'
+        return getattr(self.checkpod_manager, 'display_name', 'Checker Tobi')
 
     def _on_local_playback_changed(self):
         playing, paused, position_ms, duration_ms, context_uri, track_name = self.local_playback.get_state()
@@ -1444,7 +1482,9 @@ class Moki:
         self._clear_local_media_launch_lock(reason)
 
     def _play_checkpod_item(self, item: CatalogItem, from_beginning: bool = False):
-        episode_id = self.checkpod_manager.get_episode_id_for_uri(item.uri)
+        manager = self.checkpod_manager
+        generation = getattr(self, '_podcast_screen_generation', 0)
+        episode_id = manager.get_episode_id_for_uri(item.uri)
         if not episode_id:
             self._show_toast('Folge nicht gefunden')
             return
@@ -1457,11 +1497,24 @@ class Moki:
         self._local_media_finished_uri = None
         self._checkpod_play_target_uri = item.uri
 
+        self._checkpod_play_in_progress = True
+
+        def _still_requested():
+            return (
+                manager is self.checkpod_manager
+                and generation == getattr(self, '_podcast_screen_generation', 0)
+                and self.app_screen == AppScreen.CHECKPOD
+                and self._checkpod_play_target_uri == item.uri
+            )
+
         def _do_play():
-            self._checkpod_play_in_progress = True
+            if not _still_requested():
+                return
             self.renderer.invalidate()
-            audio_url = self.checkpod_manager.get_audio_url(episode_id)
-            path = self.checkpod_manager.ensure_cached(episode_id, audio_url)
+            audio_url = manager.get_audio_url(episode_id)
+            path = manager.ensure_cached(episode_id, audio_url)
+            if not _still_requested():
+                return
             if not path:
                 self._checkpod_play_in_progress = False
                 if self._checkpod_play_target_uri == item.uri:
@@ -1471,7 +1524,7 @@ class Moki:
                 self.renderer.invalidate()
                 return
 
-            progress = None if from_beginning else self.checkpod_manager.get_progress(item.uri)
+            progress = None if from_beginning else manager.get_progress(item.uri)
             start_ms = 0
             duration_ms = 0
             if progress:
@@ -1484,7 +1537,7 @@ class Moki:
                         f'CheckPod stale near-end progress ignored: '
                         f'{item.name} @ {start_ms // 1000}s/{duration_ms // 1000}s'
                     )
-                    self.checkpod_manager.clear_progress(item.uri)
+                    manager.clear_progress(item.uri)
                     start_ms = 0
 
             ok = self.local_playback.play(
