@@ -139,6 +139,8 @@ def test_checkpod_load_more_appends_episodes(tmp_path, monkeypatch):
     monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_CATALOG_PATH', catalog_path)
     monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_PROGRESS_PATH', cache_dir / 'progress.json')
     monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_IMAGES_DIR', cache_dir / 'images')
+    # Background URL sync would call fetch_episodes_page again and leak into later mocks.
+    monkeypatch.setattr(CheckPodManager, '_sync_catalog_urls_from_ard_async', lambda self: None)
 
     page1 = ArdEpisodePage(
         episodes=[ArdEpisode(
@@ -179,6 +181,8 @@ def test_checkpod_refresh_merge_front_keeps_older_tail(tmp_path, monkeypatch):
     monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_CATALOG_PATH', catalog_path)
     monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_PROGRESS_PATH', cache_dir / 'progress.json')
     monkeypatch.setattr('moki.managers.checkpod_manager.CHECKPOD_IMAGES_DIR', cache_dir / 'images')
+    # Background URL sync would call fetch_episodes_page again and leak into later mocks.
+    monkeypatch.setattr(CheckPodManager, '_sync_catalog_urls_from_ard_async', lambda self: None)
 
     page1 = ArdEpisodePage(
         episodes=[ArdEpisode(
