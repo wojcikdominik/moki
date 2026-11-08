@@ -894,6 +894,7 @@ class Moki:
                 )
             self.checkpod_manager = managers[podcast_id]
             self._active_podcast_id = podcast_id
+        self.checkpod_manager.begin_availability_check()
         self._last_checkpod_context_uri = None
         self._checkpod_load_more_scheduled = False
         self._checkpod_play_failed_uri = None
@@ -1299,9 +1300,7 @@ class Moki:
         """Prefetch older CheckPod episodes when the user nears the list end."""
         if self.app_screen != AppScreen.CHECKPOD:
             return
-        items = self.checkpod_manager.items
-        if not items:
-            return
+        items = self.checkpod_manager.get_display_items()
         if not self.checkpod_manager.has_more_episodes:
             return
         if self._checkpod_load_more_scheduled or self.checkpod_manager.is_loading_more:

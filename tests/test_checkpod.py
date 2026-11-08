@@ -568,6 +568,8 @@ def test_open_checkpod_screen_sets_launch_lock():
     app.checkpod_manager = SimpleNamespace(
         items=[],
         refresh_episodes=MagicMock(),
+        begin_availability_check=MagicMock(),
+        has_more_episodes=False,
         cleanup_stale_downloads=MagicMock(),
         get_display_items=lambda: [],
         get_last_played_uri=lambda fallback_uri=None: None,

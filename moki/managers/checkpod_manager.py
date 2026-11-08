@@ -13,6 +13,7 @@ from typing import Callable, List, Optional
 import requests
 from PIL import Image
 
+from ..api.audio_availability import probe_audio
 from ..api.ard_audiothek import ArdEpisode, fetch_episodes_page
 from ..api.catalog import apply_dimming, apply_rounded_corners_pil
 from ..config import (
@@ -110,6 +111,10 @@ class CheckPodManager:
         self._items: List[CatalogItem] = []
         self._episode_audio_urls: dict[str, str] = {}
         self._episode_image_urls: dict[str, str] = {}
+        self._availability_paused = False
+        self._availability_enabled = False
+        self._verified_audio_urls = {}
+        self._availability_lock = threading.Lock()
         self._refreshing = False
         self._loading_more = False
         self._pending_load_more = False
@@ -145,13 +150,64 @@ class CheckPodManager:
         with self._lock:
             return list(self._items)
 
+    def begin_availability_check(self):
+        """Called on app entry: show offline episodes until online links are checked."""
+        with self._lock:
+            self._availability_paused = False
+            self._availability_enabled = True
+            self._verified_audio_urls.clear()
+
     def get_display_items(self) -> List[CatalogItem]:
-        return self.items
+        with self._lock:
+            return [item for item in self._items if not self._availability_enabled
+                    or self.is_cached(item.id)
+                    or (self._episode_audio_urls.get(item.id) is not None
+                        and self._verified_audio_urls.get(item.id) == self._episode_audio_urls.get(item.id))]
+
+    def _verify_audio_links(self):
+        if not self._availability_enabled:
+            return
+        with self._availability_lock:
+            with self._lock:
+                candidates = [(item.id, self._episode_audio_urls.get(item.id))
+                              for item in self._items if not self.is_cached(item.id)
+                              and self._verified_audio_urls.get(item.id) != self._episode_audio_urls.get(item.id)]
+            verified = {}
+            missing = set()
+            unknown = 0
+            consecutive_unknown = 0
+            # Serial work per app; a global limit also bounds concurrent apps.
+            for index, (episode_id, url) in enumerate(candidates):
+                if not url:
+                    unknown += 1
+                    continue
+                result = probe_audio(url)
+                consecutive_unknown = consecutive_unknown + 1 if result is None else 0
+                with self._lock:
+                    if self._episode_audio_urls.get(episode_id) != url:
+                        continue  # A catalog refresh replaced this URL during the probe.
+                    if result is True:
+                        verified[episode_id] = url
+                    elif result is False:
+                        missing.add(episode_id)
+                    else:
+                        unknown += 1
+                if consecutive_unknown >= 3:
+                    unknown += len(candidates) - index - 1
+                    self._availability_paused = True
+                    logger.info('%s: pausing link checks after repeated inconclusive responses', self.display_name)
+                    break
+            with self._lock:
+                self._verified_audio_urls.update(verified)
+            self._remove_unavailable_episodes(missing)
+            logger.info('%s: audio links checked | playable=%d missing=%d unverified=%d',
+                        self.display_name, len(verified), len(missing), unknown)
+            self._on_invalidate()
 
     @property
     def has_more_episodes(self) -> bool:
         with self._lock:
-            return self._has_more
+            return self._has_more and not self._availability_paused
 
     @property
     def is_loading_more(self) -> bool:
@@ -294,8 +350,13 @@ class CheckPodManager:
             mode = 'replace' if empty else 'merge_front'
             return self._apply_episode_page(page, mode=mode)
         finally:
+            try:
+                self._verify_audio_links()
+            finally:
+                with self._lock:
+                    self._refreshing = False
+                self._on_invalidate()
             with self._lock:
-                self._refreshing = False
                 pending_load_more = self._pending_load_more
                 self._pending_load_more = False
             if pending_load_more:
@@ -327,6 +388,7 @@ class CheckPodManager:
                 logger.info('CheckPod load-more returned no episodes')
                 return False
             added = self._apply_episode_page(page, mode='append')
+            self._verify_audio_links()
             if added:
                 logger.info(f'CheckPod load-more appended episodes (total={len(self.items)})')
             return added
