@@ -65,6 +65,7 @@ class ArdEpisodePage:
     episodes: List[ArdEpisode]
     has_next_page: bool
     end_cursor: Optional[str]
+    success: bool = True
 
 
 def _pick_mp3_url(audios: list) -> Optional[str]:
@@ -86,12 +87,14 @@ def _normalize_image_url(url: Optional[str]) -> Optional[str]:
 
 def parse_episode_page(data: dict) -> ArdEpisodePage:
     """Parse GraphQL response into episodes plus pagination info."""
-    result = (data or {}).get('data', {}).get('result')
-    if not result:
-        return ArdEpisodePage(episodes=[], has_next_page=False, end_cursor=None)
+    result = ((data or {}).get('data') or {}).get('result')
+    if not result or (data or {}).get('errors'):
+        return ArdEpisodePage(episodes=[], has_next_page=False, end_cursor=None, success=False)
 
     items = result.get('items') or {}
     page_info = items.get('pageInfo') or {}
+    if not isinstance(items.get('nodes'), list) or not isinstance(page_info.get('hasNextPage'), bool):
+        return ArdEpisodePage([], False, None, success=False)
     episodes = parse_episodes({'data': {'result': {'items': {'nodes': items.get('nodes') or []}}}})
     return ArdEpisodePage(
         episodes=episodes,
@@ -102,7 +105,7 @@ def parse_episode_page(data: dict) -> ArdEpisodePage:
 
 def parse_episodes(data: dict) -> List[ArdEpisode]:
     """Parse GraphQL response into episode list."""
-    result = (data or {}).get('data', {}).get('result')
+    result = ((data or {}).get('data') or {}).get('result')
     if not result:
         return []
 
@@ -156,9 +159,9 @@ def fetch_episodes_page(
             f'(after={"set" if after else "none"}, has_next={page.has_next_page})'
         )
         return page
-    except requests.RequestException as e:
+    except (requests.RequestException, ValueError) as e:
         logger.warning(f'ARD fetch failed: {e}', exc_info=True)
-        return ArdEpisodePage(episodes=[], has_next_page=False, end_cursor=None)
+        return ArdEpisodePage(episodes=[], has_next_page=False, end_cursor=None, success=False)
 
 
 def fetch_episodes(

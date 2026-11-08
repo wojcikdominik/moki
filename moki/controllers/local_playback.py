@@ -119,13 +119,15 @@ class LocalPlaybackController:
 
     def _wait_for_media_ready(self, timeout: float = 15.0) -> bool:
         """Wait until mpv has loaded the file and is ready to play."""
-        deadline = time.time() + timeout
-        while time.time() < deadline:
+        deadline = time.monotonic() + timeout
+        idle = duration = None
+        while time.monotonic() < deadline:
             idle = self._query_property('idle-active')
             duration = self._query_property('duration')
             if idle is False and duration is not None and float(duration) > 0:
                 return True
             time.sleep(0.1)
+        logger.warning('mpv readiness timeout: idle=%r duration=%r', idle, duration)
         return False
 
     def _wait_for_stream_ready(self, timeout: float = 20.0) -> bool:
@@ -524,20 +526,45 @@ class LocalPlaybackController:
                 self._process = None
                 return False
 
+    def _ipc_request(self, command: list):
+        """Wait for the matching reply, ignoring asynchronous mpv events.
+
+        A command written to a fresh socket is not yet executed. Waiting for its
+        acknowledgement ensures stop finishes before the next loadfile is sent.
+        """
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                deadline = time.monotonic() + 2.0
+                sock.settimeout(2.0)
+                sock.connect(MPV_SOCKET_PATH)
+                sock.sendall((json.dumps({'command': command, 'request_id': 1}) + '\n').encode())
+                pending = b''
+                while time.monotonic() < deadline:
+                    sock.settimeout(max(0.001, deadline - time.monotonic()))
+                    chunk = sock.recv(4096)
+                    if not chunk:
+                        break
+                    pending += chunk
+                    while b'\n' in pending:
+                        line, pending = pending.split(b'\n', 1)
+                        response = json.loads(line)
+                        if response.get('request_id') == 1:
+                            return response
+                    if len(pending) > 65536:
+                        break
+        except (OSError, ValueError) as exc:
+            logger.debug('mpv IPC request failed %s: %s', command[0], exc)
+        return None
+
     def _send_command(self, command: list) -> bool:
         if self.mock_mode:
             return True
-        try:
-            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sock.settimeout(2.0)
-            sock.connect(MPV_SOCKET_PATH)
-            payload = json.dumps({'command': command}) + '\n'
-            sock.sendall(payload.encode('utf-8'))
-            sock.close()
-            return True
-        except OSError as e:
-            logger.warning(f'mpv IPC command failed {command}: {e}')
-            return False
+        response = self._ipc_request(command)
+        ok = response is not None and response.get('error') == 'success'
+        if not ok:
+            logger.warning('mpv command %s failed: %s', command[0],
+                           response.get('error') if response else 'no acknowledgement')
+        return ok
 
     def _send_commands(self, commands: list[list]) -> bool:
         if self.mock_mode:
@@ -557,26 +584,10 @@ class LocalPlaybackController:
     def _query_property(self, name: str):
         if self.mock_mode:
             return None
-        try:
-            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sock.settimeout(2.0)
-            sock.connect(MPV_SOCKET_PATH)
-            sock.sendall(json.dumps({'command': ['get_property', name]}).encode('utf-8') + b'\n')
-            chunks = []
-            while True:
-                chunk = sock.recv(4096)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                if b'\n' in chunk:
-                    break
-            sock.close()
-            line = b''.join(chunks).split(b'\n', 1)[0]
-            data = json.loads(line.decode('utf-8'))
-            return data.get('data')
-        except (OSError, json.JSONDecodeError, ValueError) as e:
-            logger.debug(f'mpv query {name} failed: {e}')
-            return None
+        response = self._ipc_request(['get_property', name])
+        if response and response.get('error') == 'success':
+            return response.get('data')
+        return None
 
     def _start_poll_thread(self):
         self._poll_stop.set()

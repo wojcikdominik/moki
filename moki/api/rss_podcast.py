@@ -108,4 +108,4 @@ class RssPodcastFeed:
                 return ArdEpisodePage(page, more, page[-1].id if page else None)
             except (requests.RequestException, ET.ParseError, ValueError) as exc:
                 logger.warning('RSS fetch failed for %s: %s', self.url, exc)
-                return ArdEpisodePage([], False, None)
+                return ArdEpisodePage([], False, None, success=False)

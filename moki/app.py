@@ -4406,10 +4406,8 @@ class Moki:
             self._checkpod_pending_focus_since = 0.0
             return
 
-        if (
-            self._checkpod_play_failed_uri == focused_item.uri
-            and time.time() - self._checkpod_play_failed_at < 30.0
-        ):
+        # Retry only after a user action, never in an endless autoplay loop.
+        if self._checkpod_play_failed_uri == focused_item.uri:
             return
 
         focused_uri = focused_item.uri
@@ -4540,9 +4538,12 @@ class Moki:
         """Update application state."""
         self._check_touch_health()
         items = self._display_items()
-        if items:
-            self.selected_index = max(0, min(self.selected_index, len(items) - 1))
-        
+        self.selected_index = max(0, min(self.selected_index, len(items) - 1))
+        # A background catalog reconciliation can shrink the visible library.
+        self.carousel.max_index = max(0, len(items) - 1)
+        if self.carousel.target_index > self.carousel.max_index:
+            self.carousel.set_target(self.selected_index)
+
         # Update carousel
         was_animating = not self.carousel.settled
         self.carousel.update(dt)

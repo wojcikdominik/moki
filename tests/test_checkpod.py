@@ -1279,3 +1279,14 @@ def test_persist_catalog_writes_image_url(tmp_path, monkeypatch):
 
     saved = json.loads(catalog_path.read_text())
     assert saved['episodes'][0]['image_url'] == 'https://example.com/cover.jpg'
+
+
+def test_failed_podcast_does_not_retry_after_thirty_seconds():
+    item = CatalogItem(id='1', uri='urn:ard:episode:1', name='Unavailable')
+    app = _make_autoplay_app(item)
+    app._checkpod_play_failed_uri = item.uri
+    app._checkpod_play_failed_at = 0
+    app._checkpod_pending_focus_uri = item.uri
+    app._checkpod_pending_focus_since = 0
+    app._update_checkpod_autoplay(item)
+    app._play_checkpod_item.assert_not_called()

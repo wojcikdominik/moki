@@ -182,8 +182,11 @@ class CheckPodManager:
     def refresh_episode_audio_url(self, episode_id: str) -> Optional[str]:
         """Look up a fresh audio URL from ARD (paginates until found)."""
         cursor = None
+        seen_cursors = set()
         while True:
             page = self._fetch_page(after=cursor)
+            if not page.success:
+                return None
             for ep in page.episodes:
                 if ep.id == episode_id:
                     with self._lock:
@@ -195,9 +198,30 @@ class CheckPodManager:
                     return ep.audio_url
             if not page.has_next_page:
                 break
+            if not page.end_cursor or page.end_cursor in seen_cursors:
+                return None
+            seen_cursors.add(page.end_cursor)
             cursor = page.end_cursor
+        self._remove_unavailable_episodes({episode_id})
         logger.warning(f'CheckPod audio URL refresh: episode {episode_id} not found in ARD catalog')
         return None
+
+    def _remove_unavailable_episodes(self, missing_ids):
+        """Remove confirmed missing entries, retaining every downloaded episode."""
+        with self._lock:
+            removed = {item.id for item in self._items
+                       if item.id in missing_ids and not self.is_cached(item.id)}
+            if not removed:
+                return False
+            self._items = [item for item in self._items if item.id not in removed]
+            for episode_id in removed:
+                self._episode_audio_urls.pop(episode_id, None)
+                self._episode_image_urls.pop(episode_id, None)
+        self._persist_catalog()
+        self._on_invalidate()
+        logger.info('%s: removed %d unavailable episodes (offline downloads retained)',
+                    self.display_name, len(removed))
+        return True
 
     def _download_episode_mp3(self, episode_id: str, url: str, path: Path) -> bool:
         """Stream one episode MP3 to disk. Returns True on success."""
@@ -246,7 +270,8 @@ class CheckPodManager:
                     if self._download_episode_mp3(episode_id, fresh_url, path):
                         return path
 
-                self._on_toast('Download fehlgeschlagen')
+                self._on_toast('Folge nicht mehr verfügbar' if not self.get_audio_url(episode_id)
+                               else 'Download fehlgeschlagen')
                 return None
             except (requests.RequestException, OSError) as e:
                 logger.warning(f'Failed to cache episode {episode_id}: {e}', exc_info=True)
@@ -263,7 +288,7 @@ class CheckPodManager:
         pending_load_more = False
         try:
             page = self._fetch_page()
-            if not page.episodes:
+            if not page.success or not page.episodes:
                 logger.info('CheckPod refresh returned no episodes (keeping cache)')
                 return False
             mode = 'replace' if empty else 'merge_front'
@@ -294,6 +319,8 @@ class CheckPodManager:
             self._loading_more = True
         try:
             page = self._fetch_page(after=cursor)
+            if not page.success:
+                return False
             if not page.episodes:
                 with self._lock:
                     self._has_more = False
@@ -518,11 +545,15 @@ class CheckPodManager:
                 cursor = None
                 image_updates = 0
                 audio_updates = 0
+                removed = False
+                seen_cursors = set()
                 while True:
                     try:
                         page = self._fetch_page(after=cursor)
                     except Exception as e:
                         logger.warning(f'CheckPod catalog URL sync failed: {e}', exc_info=True)
+                        return
+                    if not page.success:
                         return
                     with self._lock:
                         for ep in page.episodes:
@@ -535,10 +566,17 @@ class CheckPodManager:
                             if ep.audio_url and self._episode_audio_urls.get(ep.id) != ep.audio_url:
                                 self._episode_audio_urls[ep.id] = ep.audio_url
                                 audio_updates += 1
-                    if not catalog_ids or not page.has_next_page:
+                    if not page.has_next_page:
+                        removed = self._remove_unavailable_episodes(catalog_ids)
                         break
+                    if not catalog_ids:
+                        break
+                    if not page.end_cursor or page.end_cursor in seen_cursors:
+                        logger.warning('Podcast catalog has invalid pagination; retaining cache')
+                        return
+                    seen_cursors.add(page.end_cursor)
                     cursor = page.end_cursor
-                if image_updates or audio_updates:
+                if image_updates or audio_updates or removed:
                     self._persist_catalog()
                     self._repair_missing_covers()
                     self._on_invalidate()
