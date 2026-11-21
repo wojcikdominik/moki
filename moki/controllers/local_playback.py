@@ -52,6 +52,8 @@ class LocalPlaybackController:
         self._mpv_unavailable: bool = False
         self._mpv_lock = threading.Lock()
         self._warm_in_progress: bool = False
+        self._load_lock = threading.Lock()
+        self._load_epoch = 0
 
     def warm_up(self):
         """Start mpv in background so play is instant when user taps."""
@@ -117,11 +119,13 @@ class LocalPlaybackController:
                 return self._position_ms
         return None
 
-    def _wait_for_media_ready(self, timeout: float = 15.0) -> bool:
+    def _wait_for_media_ready(self, timeout: float = 15.0, should_continue=lambda: True) -> bool:
         """Wait until mpv has loaded the file and is ready to play."""
         deadline = time.monotonic() + timeout
         idle = duration = None
         while time.monotonic() < deadline:
+            if not should_continue():
+                return False
             idle = self._query_property('idle-active')
             duration = self._query_property('duration')
             if idle is False and duration is not None and float(duration) > 0:
@@ -181,16 +185,26 @@ class LocalPlaybackController:
 
     def play(
         self,
-        path: Path,
+        path: Path | str,
         context_uri: str,
         track_name: str,
         start_position_ms: int = 0,
         duration_ms: int = 0,
+        should_continue=lambda: True,
     ) -> bool:
+        with self._load_lock:
+            return self._play_recording(path, context_uri, track_name, start_position_ms,
+                                        duration_ms, should_continue)
+
+    def _play_recording(self, path, context_uri, track_name, start_position_ms,
+                        duration_ms, should_continue):
+        if not should_continue():
+            return False
         if self.mock_mode:
             return self._mock_play(context_uri, track_name, start_position_ms, duration_ms)
 
-        if not path.exists():
+        remote = isinstance(path, str) and path.startswith(('https://', 'http://'))
+        if not remote and not Path(path).exists():
             logger.warning(f'Local play missing file: {path}')
             self._on_error('Datei nicht gefunden')
             return False
@@ -199,23 +213,38 @@ class LocalPlaybackController:
             return False
 
         self._ensure_speaker_ready()
+        if not should_continue():
+            return False
         self.stop(save_progress=False)
+        epoch = self._load_epoch
+        requested = lambda: epoch == self._load_epoch and should_continue()
         with self._lock:
             self._is_live_stream = False
         seek_sec = max(0.0, start_position_ms / 1000.0)
 
+        # Do not let the first seconds play before restoring the saved position.
+        if not self._send_command(['set_property', 'pause', True]):
+            return False
+        if not requested():
+            return False
         ok = self._send_command(['loadfile', str(path), 'replace'])
         if not ok:
             self._on_error('Wiedergabe fehlgeschlagen')
             return False
 
-        if not self._wait_for_media_ready():
-            logger.warning(f'mpv media not ready after load: {path.name}')
+        if not self._wait_for_media_ready(should_continue=requested):
+            if not requested():
+                return False
+            logger.warning(f'mpv media not ready after load: {track_name}')
             self._on_error('Wiedergabe fehlgeschlagen')
             return False
 
+        if not requested():
+            return False
         if seek_sec > 0:
             for attempt in range(3):
+                if not requested():
+                    return False
                 self._send_command(['seek', seek_sec, 'absolute'])
                 time.sleep(0.2)
                 time_pos = self._query_property('time-pos')
@@ -226,9 +255,17 @@ class LocalPlaybackController:
                     f'mpv seek mismatch (attempt {attempt + 1}): '
                     f'wanted {seek_sec:.0f}s got {actual_sec:.0f}s'
                 )
+            else:
+                if remote:
+                    logger.warning('Online seek failed; falling back to offline download')
+                    return False
 
+        if not requested():
+            return False
         self._send_command(['set_property', 'pause', False])
         time.sleep(0.1)
+        if not requested():
+            return False
 
         actual_ms = start_position_ms
         live = self.get_live_position_ms()
@@ -248,7 +285,8 @@ class LocalPlaybackController:
             self._duration_ms = duration_ms
         self._start_poll_thread()
         self._on_state_changed()
-        logger.info(f'Local play started: {track_name} @ {actual_ms / 1000:.0f}s')
+        logger.info('%s play started: %s @ %.0fs', 'Online podcast' if remote else 'Local',
+                    track_name, actual_ms / 1000)
         return True
 
     def pause(self):
@@ -314,6 +352,7 @@ class LocalPlaybackController:
         return ok
 
     def stop(self, save_progress: bool = True):
+        self._load_epoch += 1
         playing, paused, position_ms, duration_ms, context_uri, track_name = self.get_state()
         is_live = self.is_live_stream
         if save_progress and not is_live and context_uri and (playing or paused):
@@ -490,6 +529,10 @@ class LocalPlaybackController:
                 '--pause',
                 f'--input-ipc-server={MPV_SOCKET_PATH}',
                 '--audio-display=no',
+                '--demuxer-max-bytes=8MiB',
+                '--demuxer-max-back-bytes=1MiB',
+                '--cache-secs=15',
+                '--network-timeout=15',
                 '--ao=pipewire',
                 f'--audio-device={MPV_AUDIO_DEVICE}',
                 '--audio-client-name=moki-local',

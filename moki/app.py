@@ -1528,10 +1528,13 @@ class Moki:
                 return
             self.renderer.invalidate()
             audio_url = manager.get_audio_url(episode_id)
-            path = manager.ensure_cached(episode_id, audio_url)
+            path = manager.cached_mp3_path(episode_id) if manager.is_cached(episode_id) else None
+            # Start online immediately; the complete offline copy is saved separately.
+            source = path or audio_url
             if not _still_requested():
                 return
-            if not path:
+            if not source:
+                self._show_toast('Folge nicht verfügbar')
                 self._checkpod_play_in_progress = False
                 if self._checkpod_play_target_uri == item.uri:
                     self._checkpod_play_target_uri = None
@@ -1556,13 +1559,24 @@ class Moki:
                     manager.clear_progress(item.uri)
                     start_ms = 0
 
-            ok = self.local_playback.play(
-                path,
-                context_uri=item.uri,
-                track_name=item.name,
-                start_position_ms=start_ms,
-                duration_ms=duration_ms,
-            )
+            options = dict(context_uri=item.uri, track_name=item.name,
+                           start_position_ms=start_ms, duration_ms=duration_ms)
+            if path is None:
+                options['should_continue'] = _still_requested
+            ok = self.local_playback.play(source, **options)
+            if not _still_requested():
+                return
+            if ok and path is None:
+                manager.cache_in_background(episode_id, audio_url)
+            elif not ok and path is None:
+                # Some servers cannot be streamed/seeking may fail: retain download fallback.
+                path = manager.ensure_cached(episode_id, audio_url)
+                if not _still_requested():
+                    return
+                if path:
+                    ok = self.local_playback.play(path, **options)
+                if not _still_requested():
+                    return
             self._checkpod_play_in_progress = False
             if self._checkpod_play_target_uri == item.uri:
                 self._checkpod_play_target_uri = None

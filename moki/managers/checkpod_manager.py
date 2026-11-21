@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
@@ -37,6 +38,7 @@ CHECKPOD_IMAGE_VERSION = 6
 
 # All podcast libraries share one image decoder to limit peak RAM on Pi 3.
 _COVER_PROCESSING_LOCK = threading.Lock()
+_OFFLINE_DOWNLOADS = ThreadPoolExecutor(max_workers=1, thread_name_prefix="podcast-offline")
 
 
 def _fit_cover_to_square(img: Image.Image, size: int) -> Image.Image:
@@ -124,6 +126,7 @@ class CheckPodManager:
         self._url_sync_in_progress = False
         self._cover_jobs: set[str] = set()
         self._catalog_write_lock = threading.Lock()
+        self._offline_jobs = set()
 
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.images_dir.mkdir(parents=True, exist_ok=True)
@@ -282,13 +285,18 @@ class CheckPodManager:
     def _download_episode_mp3(self, episode_id: str, url: str, path: Path) -> bool:
         """Stream one episode MP3 to disk. Returns True on success."""
         temp_path = path.with_suffix('.mp3.tmp')
+        resp = None
         try:
             resp = requests.get(url, timeout=(10, 25), stream=True)
+            received = 0
             resp.raise_for_status()
             with open(temp_path, 'wb') as f:
                 for chunk in resp.iter_content(chunk_size=65536):
                     if chunk:
                         f.write(chunk)
+                        received += len(chunk)
+            if not received:
+                raise OSError('Empty podcast download')
             os.replace(temp_path, path)
             logger.info(f'Cached CheckPod episode {episode_id} -> {path}')
             return True
@@ -298,11 +306,32 @@ class CheckPodManager:
                 return False
             raise
         finally:
+            if resp is not None:
+                resp.close()
             if temp_path.exists() and not path.exists():
                 temp_path.unlink(missing_ok=True)
 
-    def ensure_cached(self, episode_id: str, audio_url: Optional[str] = None) -> Optional[Path]:
+    def cache_in_background(self, episode_id: str, audio_url: str):
+        """Persist a full offline copy, with only one download across all podcasts."""
+        with self._lock:
+            if self.is_cached(episode_id) or episode_id in self._offline_jobs:
+                return
+            self._offline_jobs.add(episode_id)
+
+        def download():
+            try:
+                path = self.ensure_cached(episode_id, audio_url, notify=False)
+                logger.info('%s: offline save %s | episode=%s', self.display_name,
+                            'complete' if path else 'failed (online playback unaffected)', episode_id)
+                self._on_invalidate()
+            finally:
+                with self._lock:
+                    self._offline_jobs.discard(episode_id)
+        _OFFLINE_DOWNLOADS.submit(download)
+
+    def ensure_cached(self, episode_id: str, audio_url: Optional[str] = None, *, notify: bool = True) -> Optional[Path]:
         """Download episode MP3 if missing. Returns local path or None on failure."""
+        toast = self._on_toast if notify else (lambda message: None)
         path = self.cached_mp3_path(episode_id)
         if path.exists():
             return path
@@ -316,7 +345,7 @@ class CheckPodManager:
                 logger.warning(f'No audio URL for episode {episode_id}')
                 return None
 
-            self._on_toast('Lädt Folge…')
+            toast('Lädt Folge…')
             try:
                 if self._download_episode_mp3(episode_id, url, path):
                     return path
@@ -326,12 +355,12 @@ class CheckPodManager:
                     if self._download_episode_mp3(episode_id, fresh_url, path):
                         return path
 
-                self._on_toast('Folge nicht mehr verfügbar' if not self.get_audio_url(episode_id)
+                toast('Folge nicht mehr verfügbar' if not self.get_audio_url(episode_id)
                                else 'Download fehlgeschlagen')
                 return None
             except (requests.RequestException, OSError) as e:
                 logger.warning(f'Failed to cache episode {episode_id}: {e}', exc_info=True)
-                self._on_toast('Download fehlgeschlagen')
+                toast('Download fehlgeschlagen')
                 return None
 
     def refresh_episodes(self) -> bool:
