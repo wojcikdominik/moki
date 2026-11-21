@@ -8,3 +8,7 @@ Artwork: https://cdn.audiorella.com/podcasts/1688-geolino-spezial-der-wissenspod
 Wunder dich schlau (assets/wunder.png)
 Feed: https://aenx0a.podcaster.de/wunderdichschlau.rss
 Artwork: https://files.pdcstrcdn.de/a/aenx0a/i/1194614/f/Postcast-Icon-Wunder_dich_schlau.jpg
+
+Wissendrin mit Eric (assets/wissendrin.png), retrieved 2026-11-21
+Feed: https://cdn.julephosting.de/podcasts/1347-pur-wissendrin-mit-eric/feed.rss
+Artwork: https://cdn.julephosting.de/podcasts/1347-pur-wissendrin-mit-eric/1347_cover.jpg?v=2

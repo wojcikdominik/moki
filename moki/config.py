@@ -188,6 +188,7 @@ ARD_PODCASTS = {
     'anna': ('Anna und die wilden Tiere', '89079206'),
 }
 RSS_PODCASTS = {
+    'wissendrin': ('Wissendrin mit Eric', 'https://cdn.julephosting.de/podcasts/1347-pur-wissendrin-mit-eric/feed.rss'),
     'geolino': ('GEOlino Spezial', 'https://cdn.audiorella.com/podcasts/1688-geolino-spezial-der-wissenspodcast-fur-junge-entdeckerinnen-und-entdecker/feed.rss'),
     'wunder': ('Wunder dich schlau', 'https://aenx0a.podcaster.de/wunderdichschlau.rss'),
 }

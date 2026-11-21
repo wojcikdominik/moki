@@ -655,6 +655,7 @@ class Moki:
             ('anna', ASSETS_DIR / 'anna.png'),
             ('geolino', ASSETS_DIR / 'geolino.png'),
             ('wunder', ASSETS_DIR / 'wunder.png'),
+            ('wissendrin', ASSETS_DIR / 'wissendrin.png'),
         ]
         try:
             bg = pygame.image.load(bg_path).convert()
@@ -701,6 +702,7 @@ class Moki:
             'anna': lambda: self._open_checkpod_screen('anna'),
             'geolino': lambda: self._open_checkpod_screen('geolino'),
             'wunder': lambda: self._open_checkpod_screen('wunder'),
+            'wissendrin': lambda: self._open_checkpod_screen('wissendrin'),
             'local_music': self._open_local_music_screen,
             'radio': self._open_radio_screen,
             'mokibot': self._open_mokibot_screen,
