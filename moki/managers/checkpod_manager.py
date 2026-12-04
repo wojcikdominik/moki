@@ -175,7 +175,7 @@ class CheckPodManager:
                 candidates = [(item.id, self._episode_audio_urls.get(item.id))
                               for item in self._items if not self.is_cached(item.id)
                               and self._verified_audio_urls.get(item.id) != self._episode_audio_urls.get(item.id)]
-            verified = {}
+            verified = 0
             missing = set()
             unknown = 0
             consecutive_unknown = 0
@@ -190,21 +190,24 @@ class CheckPodManager:
                     if self._episode_audio_urls.get(episode_id) != url:
                         continue  # A catalog refresh replaced this URL during the probe.
                     if result is True:
-                        verified[episode_id] = url
+                        self._verified_audio_urls[episode_id] = url
+                        verified += 1
                     elif result is False:
                         missing.add(episode_id)
                     else:
                         unknown += 1
+                if result is True:
+                    self._on_invalidate()
+                    if verified == 1:
+                        logger.info('%s: first verified online episode available', self.display_name)
                 if consecutive_unknown >= 3:
                     unknown += len(candidates) - index - 1
                     self._availability_paused = True
                     logger.info('%s: pausing link checks after repeated inconclusive responses', self.display_name)
                     break
-            with self._lock:
-                self._verified_audio_urls.update(verified)
             self._remove_unavailable_episodes(missing)
             logger.info('%s: audio links checked | playable=%d missing=%d unverified=%d',
-                        self.display_name, len(verified), len(missing), unknown)
+                        self.display_name, verified, len(missing), unknown)
             self._on_invalidate()
 
     @property

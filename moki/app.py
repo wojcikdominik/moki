@@ -1225,7 +1225,6 @@ class Moki:
             saved = self.catalog_manager.save_item(item_data)
             self.catalog_manager.load()
             self._update_carousel_max_index()
-            self.image_cache.preload_catalog(self.catalog_manager.items)
 
             items = self.display_items
             target_index = next(
@@ -1303,7 +1302,7 @@ class Moki:
         if self.app_screen != AppScreen.CHECKPOD:
             return
         items = self.checkpod_manager.get_display_items()
-        if not self.checkpod_manager.has_more_episodes:
+        if not self.checkpod_manager.has_more_episodes or self.checkpod_manager.is_refreshing:
             return
         if self._checkpod_load_more_scheduled or self.checkpod_manager.is_loading_more:
             return
@@ -2103,7 +2102,6 @@ class Moki:
             saved = self.catalog_manager.save_item(item_data)
             self.catalog_manager.load()
             self._update_carousel_max_index()
-            self.image_cache.preload_catalog(self.catalog_manager.items)
             if from_settings:
                 self.setup_menu.close()
                 self._search_query = ''
@@ -2805,8 +2803,6 @@ class Moki:
         logger.info('Starting Moki...')
         self.tracker.on_app_started(catalog_size=len(self.catalog_manager.items))
         
-        # Pre-load images
-        self.image_cache.preload_catalog(self.catalog_manager.items)
         
         if not self.mock_mode:
             self.events.start()
@@ -4230,7 +4226,6 @@ class Moki:
             if success:
                 self.catalog_manager.load()
                 self._update_carousel_max_index()
-                self.image_cache.preload_catalog(self.catalog_manager.items)
                 with self._temp_item_lock:
                     if self.temp_item and self.temp_item.uri == temp.uri:
                         self.temp_item = None

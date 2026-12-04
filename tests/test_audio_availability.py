@@ -56,9 +56,11 @@ def test_open_hides_unverified_and_preserves_offline(tmp_path):
 
 def test_refresh_waits_for_link_verification_and_retries_unknown_next_open(tmp_path):
     m,p=make_manager(tmp_path);m.begin_availability_check()
+    expected_visible = ['offline']
     def probe(url):
         assert m.is_refreshing
-        assert [i.id for i in m.get_display_items()]==['offline']
+        assert [i.id for i in m.get_display_items()] == expected_visible
+        expected_visible.append(url.rsplit('/', 1)[-1])
         return True
     with patch.object(m,'_fetch_page',return_value=p),patch.object(m,'_sync_catalog_urls_from_ard_async'),patch('moki.managers.checkpod_manager.probe_audio',side_effect=probe):
         assert m.refresh_episodes()
