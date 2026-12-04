@@ -651,12 +651,13 @@ class Moki:
             ('local_music', ASSETS_DIR / 'local-music.png'),
             ('radio', ASSETS_DIR / 'radio-teddy.png'),
             ('mokibot', ASSETS_DIR / 'mokibot.png'),
-            ('settings', ASSETS_DIR / 'settings.png'),
             ('anna', ASSETS_DIR / 'anna.png'),
             ('geolino', ASSETS_DIR / 'geolino.png'),
             ('wunder', ASSETS_DIR / 'wunder.png'),
             ('wissendrin', ASSETS_DIR / 'wissendrin.png'),
         ]
+        # Settings always follows the entire app list, including future additions.
+        app_defs.append(('settings', ASSETS_DIR / 'settings.png'))
         try:
             bg = pygame.image.load(bg_path).convert()
             bg_rot = pygame.transform.rotate(bg, -90)
